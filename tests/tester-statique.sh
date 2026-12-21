@@ -1,9 +1,9 @@
 #!/bin/bash
 # shellcheck disable=SC2015  # assertions « A && ok || ko » voulues : ko arrête le script
-# Test fonctionnel du serveur statique (deploy/dokploy/statique/Caddyfile) avec un vrai Caddy 2.10, hors Docker :
+# Test fonctionnel du serveur statique (dokploy/statique/Caddyfile) avec un vrai Caddy 2.10, hors Docker :
 # media (en-têtes, zone privée inaccessible), tuiles (Range 206, CORS limité aux origines Wisal, lien current.pmtiles,
 # fichiers de travail refusés, méthodes), sonde de santé.
-# Usage : CADDY=/chemin/vers/caddy deploy/dokploy/tests/tester-statique.sh   → STATIQUE_TEST_OK
+# Usage : CADDY=/chemin/vers/caddy tests/tester-statique.sh   → STATIQUE_TEST_OK
 set -euo pipefail
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CADDY="${CADDY:-caddy}"
@@ -22,7 +22,7 @@ echo "partiel" > "$T/storage/public/immo/a.webp.tmp-12-1700000000000"
 python3 -c "import json; print(json.dumps({'version': 8, 'layers': [{'id': f'couche-{i}', 'type': 'line'} for i in range(200)]}))" > "$T/maps/style-20261201.json"
 sed -e "s#/srv/storage/public#$T/storage/public#" -e "s#/srv/maps#$T/maps#" \
     -e 's#^:8080 {#:18080 {#' -e 's#^:8081 {#:18081 {#' -e 's#^:8082 {#:18082 {#' \
-    "$ICI/../statique/Caddyfile" > "$T/Caddyfile"
+    "$ICI/../dokploy/statique/Caddyfile" > "$T/Caddyfile"
 WISAL_DOMAIN=wisal.ma "$CADDY" validate --config "$T/Caddyfile" --adapter caddyfile >/dev/null 2>&1 && ok "Caddyfile valide" || ko "Caddyfile invalide"
 WISAL_DOMAIN=wisal.ma "$CADDY" run --config "$T/Caddyfile" --adapter caddyfile > "$T/caddy.log" 2>&1 & PID=$!
 for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18082/sante && break; sleep 0.3; done

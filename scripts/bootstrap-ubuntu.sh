@@ -113,7 +113,7 @@ log "Fuseau horaire : on garde UTC"
 run "timedatectl set-ntp true"
 
 log "Dossiers de Wisal hors Dokploy"
-# /srv/wisal/maps : carte de secours (deploy/maps/build-morocco.sh), montée en lecture seule par le service « statique »
+# /srv/wisal/maps : carte de secours (maps/build-morocco.sh), montée en lecture seule par le service « statique »
 # /srv/wisal/externe : point de montage de netcup Storage Space (sauvegardes), monté dans le service « sauvegarde »
 run "install -d -m 755 -o '$DEPLOY_USER' -g '$DEPLOY_USER' /opt/wisal /srv/wisal /srv/wisal/maps /srv/wisal/maps/public"
 run "install -d -m 750 -o 1000 -g 1000 /srv/wisal/externe"

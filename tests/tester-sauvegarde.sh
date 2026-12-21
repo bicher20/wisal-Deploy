@@ -1,18 +1,18 @@
 #!/bin/bash
 # shellcheck disable=SC2015  # assertions « A && ok || ko » voulues : ko arrête le script
-# Test de bout en bout des sauvegardes incrémentales (deploy/dokploy/sauvegarde/, restic) et de la restauration, hors
+# Test de bout en bout des sauvegardes incrémentales (dokploy/sauvegarde/, restic) et de la restauration, hors
 # Docker : vraie base PostgreSQL locale, vrai restic (même version que l'image : RESTIC_BIN ou restic du PATH),
 # netcup Storage Space simulé par un dossier.
 # Couvre : sauvegarde, incrémental (la 2e sauvegarde ne stocke que la différence), restauration exacte sur base vierge,
 # exclusions, mauvais mot de passe refusé, rotation GFS, vérification hebdomadaire (dont corruption détectée), refus de
 # configuration, santé.
 # Prérequis : PostgreSQL 16 joignable (PGHOST, défaut /tmp ; utilisateur postgres), pg_dump 16, restic ≥ 0.17.
-# Usage : deploy/dokploy/tests/tester-sauvegarde.sh   → affiche SAUVEGARDE_TEST_OK si tout passe
+# Usage : tests/tester-sauvegarde.sh   → affiche SAUVEGARDE_TEST_OK si tout passe
 set -euo pipefail
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$ICI/../sauvegarde/sauvegarde.sh"
-SANTE="$ICI/../sauvegarde/sante.sh"
-PLANIF="$ICI/../sauvegarde/planificateur.sh"
+SCRIPT="$ICI/../dokploy/sauvegarde/sauvegarde.sh"
+SANTE="$ICI/../dokploy/sauvegarde/sante.sh"
+PLANIF="$ICI/../dokploy/sauvegarde/planificateur.sh"
 export PGHOST="${PGHOST:-/tmp}" PGUSER="${PGUSER:-postgres}"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"; for b in dokt_wisal dokt_openfga dokt_restaure; do dropdb --if-exists "$b" >/dev/null 2>&1; done' EXIT

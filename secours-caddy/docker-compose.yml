@@ -1,7 +1,7 @@
-# VOIE DE SECOURS SANS DOKPLOY (annexe A de docs/09-deploiement.md) — la production utilise deploy/dokploy/.
+# VOIE DE SECOURS SANS DOKPLOY (annexe A de docs/09-deploiement.md) — la production utilise dokploy/.
 # Ne jamais lancer ce fichier sur un serveur où Dokploy tourne (conflit sur 80/443).
 # Déploiement Wisal sur un VPS (wisal.ma) — voir docs/09-deploiement.md
-#   docker compose -f deploy/docker-compose.yml --env-file .env up -d
+#   docker compose -f secours-caddy/docker-compose.yml --env-file .env up -d
 # Les secrets sont dans .env à la racine du dépôt (jamais commité). Aucun port exposé sauf 80/443 (Caddy).
 name: wisal
 
@@ -190,13 +190,13 @@ services:
 
   # Géocodage (recherche d'adresse) : Photon auto-hébergé sur les données OpenStreetMap du Maroc.
   # Profil optionnel « fallback » (secours quand le quota Google est atteint) : `docker compose --profile fallback up -d photon` une fois l'index importé
-  # (procédure : deploy/photon/README.md). Aucun port publié : seule l'API l'interroge sur le réseau interne.
+  # (procédure : photon/README.md). Aucun port publié : seule l'API l'interroge sur le réseau interne.
   photon:
     <<: *hardening
     networks: [default]
     profiles: ["fallback", "geocoding"]
     build:
-      context: ./photon
+      context: ../photon
       args:
         PHOTON_VERSION: ${PHOTON_VERSION:-1.3.0}
     image: wisal-photon:${PHOTON_VERSION:-1.3.0}
@@ -246,7 +246,7 @@ services:
     logging: *logging
 
   # Site public (Next.js). Les NEXT_PUBLIC_* sont figées au moment de la construction de l'image :
-  # l'image est construite sur le VPS depuis le dépôt wisal-front cloné à côté de wisal-backend.
+  # l'image est construite sur le VPS depuis le dépôt wisal-front cloné à côté de wisal-deploy.
   front:
     <<: *node-hardening
     networks: [default]
@@ -279,7 +279,7 @@ services:
     logging: *logging
 
   # Back-office (wisal-admin, Next.js, port 3200). Comme le site, les NEXT_PUBLIC_* sont figées à la construction :
-  # l'image est construite sur le VPS depuis le dépôt wisal-admin cloné à côté de wisal-backend
+  # l'image est construite sur le VPS depuis le dépôt wisal-admin cloné à côté de wisal-deploy
   # (l'image générique de la CI, ghcr.io/bicher20/wisal-admin, sert aux tests et ne connaît pas le domaine).
   admin:
     <<: *node-hardening

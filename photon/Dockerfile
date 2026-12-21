@@ -19,7 +19,7 @@ USER photon
 WORKDIR /photon
 EXPOSE 2322
 
-# Mémoire Java réglable (à ajuster après mesure réelle sur le serveur, voir deploy/photon/README.md)
+# Mémoire Java réglable (à ajuster après mesure réelle sur le serveur, voir photon/README.md)
 ENV JAVA_OPTS="-Xmx1g -Xms512m"
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \

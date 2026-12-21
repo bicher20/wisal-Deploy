@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests de deploy/generer-secrets.sh : fichier complet en droits 600, secrets forts et tous différents, mêmes jetons
+# Tests de scripts/generer-secrets.sh : fichier complet en droits 600, secrets forts et tous différents, mêmes jetons
 # dans les blocs Compose et site, aucun secret affiché, jamais d'écrasement, aucun appel réseau, repli sans openssl.
-# Usage : bash deploy/dokploy/tests/tester-secrets.sh   → SECRETS_TEST_OK
+# Usage : bash tests/tester-secrets.sh   → SECRETS_TEST_OK
 # « [[ condition ]]; verifier $? … » : le code de la condition est voulu (SC2319) ; noms de fichiers générés maîtrisés (SC2012).
 # shellcheck disable=SC2319,SC2012
 set -uo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
-SCRIPT="$ICI/../../generer-secrets.sh"
+SCRIPT="$ICI/../scripts/generer-secrets.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echecs=0; total=0
 verifier() { total=$((total + 1)); if [[ "$1" == 0 ]]; then printf '  ok  %s\n' "$2"; else printf '  KO  %s\n' "$2"; echecs=$((echecs + 1)); fi; }
@@ -45,8 +45,8 @@ reseau=$(grep -nE '\b(curl|wget|nc|ssh|scp|mail|sendmail)\b' "$SCRIPT" | grep -v
 
 # Le bloc 1 est accepté tel quel par docker compose (format .env) avec le compose de production
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
-  cp "$ICI/../env.exemple" "$TMP/env"; sed -n '/^# BLOC 1/,/^# BLOC 2/p' "$f" | grep -E '^[A-Z_]+=' >>"$TMP/env"
-  docker compose -f "$ICI/../docker-compose.yml" --env-file "$TMP/env" config --format json >"$TMP/rendu.json" 2>"$TMP/err"
+  cp "$ICI/../dokploy/env.exemple" "$TMP/env"; sed -n '/^# BLOC 1/,/^# BLOC 2/p' "$f" | grep -E '^[A-Z_]+=' >>"$TMP/env"
+  docker compose -f "$ICI/../dokploy/docker-compose.yml" --env-file "$TMP/env" config --format json >"$TMP/rendu.json" 2>"$TMP/err"
   python3 -c "
 import json,sys; c=json.load(open('$TMP/rendu.json'))
 assert c['services']['api']['environment']['JWT_SECRET']=='$(v "$f" JWT_SECRET | head -n1)'

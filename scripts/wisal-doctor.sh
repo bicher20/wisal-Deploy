@@ -13,7 +13,7 @@
 #     --ip ADRESSE          IPv4 attendue du serveur (sinon : IP de la machine, ou celle de api.<domaine>)
 #     --projet NOM          projet Docker Compose de Dokploy (sinon : détecté par l'adresse du site)
 #     --sans-restic-check   ne lance pas « restic check » (quelques minutes sur un gros dépôt)
-#     --simulation DOSSIER  rejoue des réponses enregistrées (tests : deploy/dokploy/tests/tester-doctor.sh)
+#     --simulation DOSSIER  rejoue des réponses enregistrées (tests : tests/tester-doctor.sh)
 #
 # Sortie : ✔ conforme · ✘ à corriger (avec la correction) · ⚠ conseil · ℹ information ; puis « WISAL PRÊT »
 # ou la liste des points à corriger. Code de sortie : 0 prêt, 1 points à corriger, 2 mauvais usage.
@@ -407,7 +407,7 @@ if groupe entetes; then
   else
     hsts=$(http_entete "$rep" strict-transport-security)
     age=$(printf '%s' "$hsts" | sed -n 's/.*max-age=\([0-9]*\).*/\1/p')
-    if [[ -n "$age" && "$age" -ge 31536000 ]]; then ok "HSTS (1 an au moins)"; else ko "HSTS absent ou trop court sur $cible" "recopier deploy/dokploy/traefik/wisal.yml (middleware wisal-securite) dans Dokploy → Traefik File System → dynamic."; fi
+    if [[ -n "$age" && "$age" -ge 31536000 ]]; then ok "HSTS (1 an au moins)"; else ko "HSTS absent ou trop court sur $cible" "recopier dokploy/traefik/wisal.yml (middleware wisal-securite) dans Dokploy → Traefik File System → dynamic."; fi
     [[ "$(http_entete "$rep" x-content-type-options)" == nosniff ]] && ok "X-Content-Type-Options: nosniff" || ko "X-Content-Type-Options absent sur $cible" "même correction : fichier Traefik wisal.yml à jour."
     [[ -n "$(http_entete "$rep" referrer-policy)" ]] && ok "Referrer-Policy" || ko "Referrer-Policy absent sur $cible" "même correction : fichier Traefik wisal.yml à jour."
     csp=$(http_entete "$rep" content-security-policy)
@@ -435,7 +435,7 @@ if groupe entetes; then
   else
     for u in "https://$API/health/live" "https://$MEDIA/"; do
       rep=$(p_http GET "$u")
-      grep -qi noindex <<<"$(http_entete "$rep" x-robots-tag)" && ok "Recette non indexée : $u (noindex)" || ko "Recette indexable : $u sans X-Robots-Tag: noindex" "recopier deploy/dokploy/traefik/wisal-recette.yml dans Dokploy → Traefik File System → dynamic."
+      grep -qi noindex <<<"$(http_entete "$rep" x-robots-tag)" && ok "Recette non indexée : $u (noindex)" || ko "Recette indexable : $u sans X-Robots-Tag: noindex" "recopier dokploy/traefik/wisal-recette.yml dans Dokploy → Traefik File System → dynamic."
     done
   fi
 fi
@@ -485,7 +485,7 @@ if groupe acces; then
     if [[ -n "$IP_ATTENDUE" ]]; then
       rep=$(p_http GET "https://$hote/" "$IP_ATTENDUE"); code=$(http_code "$rep")
       if [[ "$code" == 403 || "$code" == 000 ]]; then ok "$hote n'est pas joignable en contournant Cloudflare (accès direct à l'IP refusé)"
-      else ko "$hote est joignable directement par l'IP du serveur (code $code) : Access est contournable" "$([[ "$hote" == "$PANNEAU" ]] && echo "Dokploy → Traefik File System → dynamic/dokploy.yml : ajouter « middlewares: [wisal-panneau-cloudflare@file] » au routeur HTTPS du panneau" || echo "recopier deploy/dokploy/traefik/wisal-recette.yml (middleware wisal-panneau-cloudflare sur la recette)")."; fi
+      else ko "$hote est joignable directement par l'IP du serveur (code $code) : Access est contournable" "$([[ "$hote" == "$PANNEAU" ]] && echo "Dokploy → Traefik File System → dynamic/dokploy.yml : ajouter « middlewares: [wisal-panneau-cloudflare@file] » au routeur HTTPS du panneau" || echo "recopier dokploy/traefik/wisal-recette.yml (middleware wisal-panneau-cloudflare sur la recette)")."; fi
     fi
     rep=$(p_http GET "http://$hote/.well-known/acme-challenge/wisal-doctor"); loc=$(http_entete "$rep" location)
     if [[ "$loc" == *cloudflareaccess.com* ]]; then
@@ -507,7 +507,7 @@ if groupe api; then
     rep=$(p_http GET "https://$TILES/current.pmtiles" "" "" "Range: bytes=0-6"); code=$(http_code "$rep")
     if [[ "$code" == 206 && "$(http_corps "$rep")" == PMTiles* ]]; then ok "Carte de secours servie (https://$TILES/current.pmtiles, requêtes partielles)"
     elif [[ "$code" == 404 ]]; then info "Carte de secours pas encore construite (facultatif : docs/09 section 15)."
-    else avert "Carte de secours : https://$TILES/current.pmtiles répond $code" "docs/10-cartes.md (fichier /srv/wisal/maps/public/current.pmtiles)."; fi
+    else avert "Carte de secours : https://$TILES/current.pmtiles répond $code" "wisal-backend/docs/10-cartes.md (fichier /srv/wisal/maps/public/current.pmtiles)."; fi
   fi
 fi
 
@@ -550,7 +550,7 @@ else
         done
         e=$(p_etat photon)
         case "$e" in absent) info "Photon (adresses de secours) éteint : normal tant que COMPOSE_PROFILES=secours n'est pas ajouté (section 15)." ;;
-          healthy) ok "Service photon : en bonne santé" ;; *) ko "Service photon : $e" "deploy/photon/README.md (index importé ?) ou retirer COMPOSE_PROFILES=secours." ;; esac
+          healthy) ok "Service photon : en bonne santé" ;; *) ko "Service photon : $e" "photon/README.md (index importé ?) ou retirer COMPOSE_PROFILES=secours." ;; esac
         [[ "$(p_exec redis_ping redis 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping' </dev/null)" == *PONG* ]] && ok "Redis répond (PING)" || ko "Redis ne répond pas au PING" "Dokploy → Compose → Logs du service redis (mot de passe REDIS_PASSWORD ?)."
         [[ "$(p_exec pg_isready postgres 'pg_isready -U wisal -d wisal' </dev/null)" == *"accepting connections"* ]] && ok "PostgreSQL accepte les connexions" || ko "PostgreSQL n'accepte pas les connexions" "Dokploy → Compose → Logs du service postgres (disque plein ?)."
         [[ "$(p_exec openfga_probe openfga '/usr/local/bin/grpc_health_probe -addr=127.0.0.1:8081' </dev/null)" == *SERVING* ]] && ok "OpenFGA (autorisations) répond" || ko "OpenFGA ne répond pas" "Dokploy → Compose → Logs des services openfga-migrate puis openfga."
@@ -578,9 +578,9 @@ else
         for v in JWT_SECRET TOKEN_PEPPER API_INTERNAL_TOKEN REVALIDATE_TOKEN OPENFGA_API_TOKEN; do
           x=$(val "$ENV_API" "$v"); [[ -n "$x" && ${#x} -lt 32 ]] && courtes="$courtes $v"
         done
-        [[ -z "$manquantes" ]] && ok "Variables obligatoires de l'API présentes" || ko "Variables manquantes dans le Compose :$manquantes" "Dokploy → Compose → Environment : coller les lignes du fichier wisal-secrets-….env (deploy/generer-secrets.sh) et les clés tierces, puis Deploy."
+        [[ -z "$manquantes" ]] && ok "Variables obligatoires de l'API présentes" || ko "Variables manquantes dans le Compose :$manquantes" "Dokploy → Compose → Environment : coller les lignes du fichier wisal-secrets-….env (scripts/generer-secrets.sh) et les clés tierces, puis Deploy."
         [[ -z "$factices" ]] || ko "Valeurs d'exemple encore en place :$factices" "remplacer par les vraies valeurs (fichier de secrets généré, clés Resend), puis Deploy."
-        [[ -z "$courtes" ]] || ko "Secrets trop courts (32 caractères au moins) :$courtes" "les régénérer avec deploy/generer-secrets.sh."
+        [[ -z "$courtes" ]] || ko "Secrets trop courts (32 caractères au moins) :$courtes" "les régénérer avec scripts/generer-secrets.sh."
         dupliques=""
         liste="JWT_SECRET TOKEN_PEPPER API_INTERNAL_TOKEN REVALIDATE_TOKEN OPENFGA_API_TOKEN"
         for a in $liste; do for b in $liste; do
@@ -588,7 +588,7 @@ else
           xa=$(val "$ENV_API" "$a"); xb=$(val "$ENV_API" "$b")
           [[ -n "$xa" && "$xa" == "$xb" ]] && dupliques="$dupliques $a=$b"
         done; done
-        [[ -z "$dupliques" ]] && ok "Secrets internes tous différents" || ko "Même valeur réutilisée pour :$dupliques" "un secret différent par variable (deploy/generer-secrets.sh)."
+        [[ -z "$dupliques" ]] && ok "Secrets internes tous différents" || ko "Même valeur réutilisée pour :$dupliques" "un secret différent par variable (scripts/generer-secrets.sh)."
         rmdp=$(val "$ENV_SAUV" BACKUP_RESTIC_PASSWORD)
         if [[ -z "$rmdp" ]]; then ko "BACKUP_RESTIC_PASSWORD absent (service sauvegarde)" "coller la ligne du fichier de secrets dans Dokploy → Environment, puis Deploy."
         elif factice "$rmdp" || [[ ${#rmdp} -lt 24 ]]; then ko "BACKUP_RESTIC_PASSWORD factice ou trop court (24 caractères au moins)" "valeur du fichier de secrets généré (2 copies hors ligne)."

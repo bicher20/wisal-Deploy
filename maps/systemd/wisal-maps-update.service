@@ -9,8 +9,8 @@ After=network-online.target
 Type=oneshot
 User=wisal
 Group=wisal
-WorkingDirectory=/opt/wisal/wisal-backend/deploy/maps
-ExecStart=/opt/wisal/wisal-backend/deploy/maps/build-morocco.sh
+WorkingDirectory=/opt/wisal/wisal-deploy/maps
+ExecStart=/opt/wisal/wisal-deploy/maps/build-morocco.sh
 Nice=10
 IOSchedulingClass=idle
 # Le build ne doit jamais affamer l'application

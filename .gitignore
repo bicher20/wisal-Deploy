@@ -1,0 +1,22 @@
+# Secrets : jamais dans le dépôt (valeurs réelles dans Dokploy uniquement)
+.env
+*.env
+!versions.env
+!versions-recette.env
+!maps/versions.env
+.env.*
+wisal-secrets-*
+wisal-recette-secrets-*
+*.pem
+*.key
+*.age
+id_ed25519*
+# Copies des dépôts applicatifs récupérées par la CI (contrat d'environnement, workflows)
+.applis/
+# Fichiers locaux
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+*.log
+*.bak

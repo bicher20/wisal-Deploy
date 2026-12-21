@@ -6,7 +6,9 @@
 2. le fichier dynamique Traefik (traefik/wisal.yml) : références de middlewares/services, certificats, et une
    SIMULATION du choix de routeur de Traefik (règles Host/Path/PathPrefix/Method, priorités) sur des requêtes types.
 
-Usage : python3 deploy/dokploy/tests/verifier-config.py   → CONFIG_DOKPLOY_OK
+3. la recette, le kit de déploiement, le guide J0 et les fichiers de versions (versions.env, versions-recette.env).
+
+Usage : python3 tests/verifier-config.py   → CONFIG_DOKPLOY_OK
 """
 import json
 import os
@@ -17,7 +19,8 @@ import sys
 import yaml
 
 ICI = os.path.dirname(os.path.abspath(__file__))
-DOK = os.path.dirname(ICI)
+RACINE = os.path.dirname(ICI)
+DOK = os.path.join(RACINE, "dokploy")
 erreurs = []
 
 
@@ -121,13 +124,13 @@ internes = {"SITE_REVALIDATE_URL", "PHOTON_URL", "TILES_HOST_DIR", "BACKUP_NFS_H
 manquantes = sorted(vars_compose - vars_exemple - internes)
 verifier(not manquantes, "chaque variable du compose figure dans env.exemple" + (f" (manquantes : {manquantes})" if manquantes else ""))
 
-doc = open(os.path.join(DOK, "..", "..", "docs", "09-deploiement.md"), encoding="utf-8").read()
+doc = open(os.path.join(RACINE, "docs", "09-deploiement.md"), encoding="utf-8").read()
 non_doc = sorted(v for v in vars_compose - internes if v not in doc)
 verifier(not non_doc, "chaque variable du compose est expliquée dans docs/09-deploiement.md" + (f" (absentes : {non_doc})" if non_doc else ""))
 exemple_txt = open(os.path.join(DOK, "env.exemple"), encoding="utf-8").read()
 mdp = re.search(r"^BACKUP_RESTIC_PASSWORD=(.*)$", exemple_txt, re.M)
 verifier(bool(mdp) and "FACTICE" in mdp.group(1), "env.exemple : mot de passe des sauvegardes factice (refusé par le script)")
-for motif in ("AGE-SECRET-KEY-1", "re_[A-Za-z0-9]{20}", "AIza[0-9A-Za-z_-]{30}"):
+for motif in ("AGE-SECRET-KEY-1", "re_[A-Za-z0-9]{20}", "AIza[0-9A-Za-z_-]{30}", "github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}", "gh[pousr]_[A-Za-z0-9]{36}"):
     verifier(not re.search(motif, open(os.path.join(DOK, "env.exemple"), encoding="utf-8").read() + doc), f"aucun secret réel ({motif}) dans env.exemple ni la doc")
 
 # ------------------------------------------------------------------ 2. Traefik
@@ -288,8 +291,8 @@ verifier("wisal-interdit" in chaine("wisal-test-site-revalidation", fusion), "re
 
 # ------------------------------------------------------------------ 4. Kit de déploiement et guide J0
 print("Kit de déploiement et guide J0")
-racine = os.path.join(DOK, "..", "..")
-for f in ("deploy/wisal-doctor.sh", "deploy/generer-secrets.sh", "deploy/installer-runner-github.sh"):
+racine = RACINE
+for f in ("scripts/wisal-doctor.sh", "scripts/generer-secrets.sh", "scripts/installer-runner-github.sh", "scripts/versions.sh"):
     chemin = os.path.join(racine, f)
     verifier(os.path.exists(chemin) and os.access(chemin, os.X_OK), f"{f} présent et exécutable")
     verifier(f in doc, f"{f} expliqué dans docs/09-deploiement.md")
@@ -308,6 +311,32 @@ if len(partie) == 2:
     for mot in ("ssh-keygen -t ed25519", "Storage Space", "NFS", "2FA", "Cloudflare Access", "seed-legal", "stockage-reprise",
                 "wisal-sauvegarde --verifier", "generer-secrets", "WISAL PRÊT", "PowerShell"):
         verifier(mot in partie[1], f"guide J0 : {mot}")
+
+# ------------------------------------------------------------------ 5. Versions et construction depuis les dépôts applicatifs
+print("Versions (versions.env) et construction depuis les dépôts applicatifs")
+for n in ("api", "worker"):
+    b = svc[n].get("build") or {}
+    verifier(b.get("context") == "https://github.com/bicher20/wisal-backend.git#production",
+             f"{n} : construit depuis le dépôt wisal-backend, branche d'environnement « production » (obtenu {b.get('context')})")
+    verifier(b.get("dockerfile") == "Dockerfile", f"{n} : Dockerfile du dépôt de l'API (l'image se construit depuis le dépôt de l'appli)")
+    verifier([x.get("source") for x in b.get("secrets", [])] == ["GIT_AUTH_TOKEN"], f"{n} : jeton de lecture passé en secret de construction (GIT_AUTH_TOKEN)")
+    verifier(not any("GITHUB" in k or "GIT_AUTH" in k for k in svc[n].get("environment", {})), f"{n} : jeton GitHub absent de l'environnement d'exécution")
+verifier((c.get("secrets") or {}).get("GIT_AUTH_TOKEN", {}).get("environment") == "WISAL_GITHUB_TOKEN", "secret GIT_AUTH_TOKEN lu dans WISAL_GITHUB_TOKEN (onglet Environment)")
+if rec:
+    verifier(rec["services"]["api"]["build"]["context"].endswith("#recette"), "recette : construite depuis la branche « recette »")
+verifier(not re.search(r"wisal-backend\.git#[0-9a-f]{7,40}", brut), "aucune version en dur dans le compose (elle vit dans versions.env)")
+for nom_fichier in ("versions.env", "versions-recette.env"):
+    chemin = os.path.join(RACINE, nom_fichier)
+    verifier(os.path.exists(chemin), f"{nom_fichier} présent")
+    if not os.path.exists(chemin):
+        continue
+    lignes = [l for l in open(chemin, encoding="utf-8").read().splitlines() if l.strip() and not l.startswith("#")]
+    valeurs = dict(l.split("=", 1) for l in lignes if "=" in l)
+    verifier(set(valeurs) == {"WISAL_BACKEND_VERSION", "WISAL_FRONT_VERSION", "WISAL_ADMIN_VERSION"} and len(lignes) == 3,
+             f"{nom_fichier} : exactement les 3 versions (backend, front, admin)")
+    verifier(all(re.fullmatch(r"[0-9a-f]{40}", v) for v in valeurs.values()), f"{nom_fichier} : commits complets (SHA de 40 caractères), jamais une branche")
+for mot in ("versions.sh proposer", "versions.sh publier", "versions.sh retour", "WISAL_GITHUB_TOKEN", "bicher20/wisal-deploy"):
+    verifier(mot in doc, f"guide : {mot}")
 
 if erreurs:
     print(f"{len(erreurs)} échec(s)")

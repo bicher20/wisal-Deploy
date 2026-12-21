@@ -1,0 +1,29 @@
+# Voie de secours SANS Dokploy (annexe A de docs/09-deploiement.md) : variables propres au déploiement, à ajouter
+# au .env de la racine de wisal-deploy, avec celles de l'API (wisal-backend/.env.example). Valeurs factices.
+# Domaine principal : le site sur wisal.ma, l'API sur api., les photos sur media., l'admin sur admin.
+WISAL_DOMAIN=wisal.ma
+# Email de contact Let's Encrypt (alertes d'expiration des certificats). Prod : obligatoire
+ACME_EMAIL=
+# Mots de passe internes (openssl rand -hex 32). Prod : obligatoires, secrets
+POSTGRES_PASSWORD=
+REDIS_PASSWORD=
+OPENFGA_PRESHARED_KEY=
+# Version de l'image API/worker publiée par la CI (sha complet du commit, ou latest). Retour arrière : remettre l'ancien sha
+WISAL_VERSION=latest
+# Étiquette de l'image du site construite sur le VPS, et emplacement du dépôt wisal-front (relatif à secours-caddy/)
+WISAL_FRONT_VERSION=local
+WISAL_FRONT_DIR=../../wisal-front
+# Même principe pour l'admin (admin.<domaine>) : étiquette de l'image construite sur le VPS et dépôt wisal-admin
+WISAL_ADMIN_VERSION=local
+WISAL_ADMIN_DIR=../../wisal-admin
+# Sauvegardes (secours-caddy/backup.sh) : dossier local et nombre de jours conservés
+BACKUP_DIR=/var/backups/wisal
+BACKUP_RETENTION_DAYS=14
+# Copie hors du VPS des sauvegardes (rclone, optionnel) ; vide = sauvegardes locales uniquement
+RCLONE_REMOTE=
+# Chiffrement des sauvegardes avec age (obligatoire si RCLONE_REMOTE est défini) : clé(s) publique(s) « age1… »
+# séparées par des espaces. Générer la paire HORS du serveur (age-keygen) et garder la clé privée hors ligne.
+BACKUP_AGE_RECIPIENTS=
+# Back-office : adresses IP autorisées pour admin.<domaine> et /api/admin/* (ex. « 196.200.1.2/32 41.250.0.0/16 »).
+# Vide = ouvert à tous (mot de passe + double authentification restent obligatoires)
+ADMIN_ALLOWED_IPS=

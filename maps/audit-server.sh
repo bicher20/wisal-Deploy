@@ -73,4 +73,4 @@ if [[ $SKIP_NETWORK -eq 0 ]]; then
 fi
 
 section "Conclusion à rédiger"
-echo "Comparer avec docs/10-cartes.md §1 : RAM libre ≥ 1 Go pendant la construction, disque libre ≥ 5 Go, accès build.protomaps.com."
+echo "Comparer avec wisal-backend/docs/10-cartes.md §1 : RAM libre ≥ 1 Go pendant la construction, disque libre ≥ 5 Go, accès build.protomaps.com."

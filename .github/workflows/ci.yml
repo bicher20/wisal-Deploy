@@ -1,0 +1,86 @@
+name: CI
+
+# Contrôles du dépôt de déploiement : compose et routage Traefik (simulé), cohérence avec le contrat d'environnement
+# de l'API à la version déployée, scripts du kit (doctor, secrets, runner, versions), shellcheck.
+# Économie de minutes : déclencheurs PR + main seulement, exécution dépassée annulée, aucun job d'image.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE']
+  pull_request:
+    paths-ignore: ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Un nouveau push annule l'exécution en cours sur la même branche/PR (jamais sur main).
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  deploiement:
+    # Runner auto-hébergé (scripts/installer-runner-github.sh) si la variable de dépôt RUNNER vaut « self-hosted » ;
+    # sinon machines GitHub. Une PR venant d'un fork ne tourne jamais sur le serveur.
+    runs-on: ${{ vars.RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","wisal"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Versions déployées (versions.env)
+        id: versions
+        run: |
+          grep -E '^WISAL_(BACKEND|FRONT|ADMIN)_VERSION=[0-9a-f]{40}$' versions.env >> "$GITHUB_OUTPUT"
+          test "$(grep -cE '^WISAL_(BACKEND|FRONT|ADMIN)_VERSION=[0-9a-f]{40}$' versions.env)" = 3
+
+      # Les 3 dépôts applicatifs sont privés : jeton à granularité fine, lecture seule du contenu (secret de dépôt
+      # WISAL_LECTURE_DEPOTS, voir README). Seuls le contrat d'environnement et les workflows sont récupérés.
+      - name: Jeton de lecture des dépôts applicatifs
+        env:
+          JETON: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+        run: |
+          test -n "$JETON" || { echo "::error::Secret WISAL_LECTURE_DEPOTS absent (README, « CI ») : le contrôle de cohérence avec l'API est impossible."; exit 1; }
+      - uses: actions/checkout@v5
+        with:
+          repository: bicher20/wisal-backend
+          ref: ${{ steps.versions.outputs.WISAL_BACKEND_VERSION }}
+          token: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+          path: .applis/wisal-backend
+          sparse-checkout: |
+            .github
+            src/config
+      - uses: actions/checkout@v5
+        with:
+          repository: bicher20/wisal-front
+          ref: ${{ steps.versions.outputs.WISAL_FRONT_VERSION }}
+          token: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+          path: .applis/wisal-front
+          sparse-checkout: .github
+      - uses: actions/checkout@v5
+        with:
+          repository: bicher20/wisal-admin
+          ref: ${{ steps.versions.outputs.WISAL_ADMIN_VERSION }}
+          token: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+          path: .applis/wisal-admin
+          sparse-checkout: .github
+
+      - name: Outils (PyYAML, shellcheck)
+        run: |
+          python3 -c "import yaml" 2>/dev/null || pip install --quiet pyyaml
+          command -v shellcheck >/dev/null
+
+      - name: Compose et routage Traefik
+        run: python3 tests/verifier-config.py
+      - name: Cohérence avec le contrat d'environnement de l'API (version de versions.env)
+        run: |
+          python3 tests/verifier-env-api.py --applis .applis
+          python3 tests/verifier-env-api.py --applis .applis --controle-negatif
+      - name: Scripts shell (shellcheck)
+        run: shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh tests/*.sh maps/*.sh secours-caddy/*.sh
+      - name: Kit de déploiement (wisal-doctor, secrets, runner, versions)
+        run: |
+          bash tests/tester-doctor.sh
+          bash tests/tester-secrets.sh
+          WISAL_APPLIS=.applis bash tests/tester-runner.sh
+          bash tests/tester-versions.sh

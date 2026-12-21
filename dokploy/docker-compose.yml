@@ -1,14 +1,20 @@
-# Wisal.ma — pile « cœur » pilotée par Dokploy (service Docker Compose).
-# Guide pas à pas : docs/09-deploiement.md. Résumé de l'architecture : deploy/dokploy/README.md.
+# Wisal.ma — pile « cœur » pilotée par Dokploy (service Docker Compose). Dépôt : bicher20/wisal-deploy.
+# Guide pas à pas : docs/09-deploiement.md. Résumé de l'architecture : dokploy/README.md.
 #
 # Dans Dokploy : projet « Wisal » → Create Service → Compose
-#   Provider GitHub, dépôt bicher20/wisal-backend, branche main, Compose Path : ./deploy/dokploy/docker-compose.yml
-#   Variables : onglet « Environment » (Dokploy les écrit dans deploy/dokploy/.env, lu ci-dessous).
+#   Provider GitHub, dépôt bicher20/wisal-deploy, branche main, Compose Path : ./dokploy/docker-compose.yml
+#   Variables : onglet « Environment » (Dokploy les écrit dans dokploy/.env, lu ci-dessous).
 #   Ne PAS activer « Isolated Deployment » ; ne PAS ajouter de domaine dans l'onglet « Domains » :
-#   le routage (HTTPS, en-têtes, listes d'IP, limites) est dans deploy/dokploy/traefik/wisal.yml.
+#   le routage (HTTPS, en-têtes, listes d'IP, limites) est dans dokploy/traefik/wisal.yml.
 #
-# Le site (wisal-front) et l'admin (wisal-admin) sont deux « Applications » Dokploy séparées (un dépôt chacune)
-# qui joignent l'API par le réseau dokploy-network (alias wisal-api).
+# Versions : l'API et le worker sont construits depuis le dépôt bicher20/wisal-backend, branche d'environnement
+# WISAL_BRANCHE_APPLIS (« production », « recette » en recette). Cette branche est placée sur le commit noté dans
+# versions.env (versions-recette.env) par scripts/versions.sh publier : ce fichier ne contient donc aucune version
+# en dur et ne change pas d'une mise à jour à l'autre. Lecture du dépôt privé : jeton WISAL_GITHUB_TOKEN (lecture
+# seule), transmis à la construction comme secret BuildKit GIT_AUTH_TOKEN (jamais dans l'image ni dans les journaux).
+#
+# Le site (wisal-front) et l'admin (wisal-admin) sont deux « Applications » Dokploy séparées (un dépôt chacune,
+# même branche d'environnement) qui joignent l'API par le réseau dokploy-network (alias wisal-api).
 #
 # Règles de ce fichier :
 # - aucun « ports: » : rien n'est publié sur l'hôte ; seul Traefik (Dokploy) reçoit 80/443 ;
@@ -48,7 +54,7 @@ x-backend-env: &backend-env
   # (publie authz/model.json s'il a changé ; store « wisal » trouvé ou créé). OPENFGA_STORE_ID ne sert qu'à forcer
   # un store précis (cas exceptionnel) ; OPENFGA_MODEL_ID n'est jamais à saisir.
   OPENFGA_STORE_ID: ${OPENFGA_STORE_ID:-}
-  # Adresses publiques déduites du domaine ; la recette (test.wisal.ma) les fixe une à une (deploy/dokploy/recette/)
+  # Adresses publiques déduites du domaine ; la recette (test.wisal.ma) les fixe une à une (dokploy/recette/)
   WEB_URL: ${WEB_URL:-https://${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
   ADMIN_URL: ${ADMIN_URL:-https://admin.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
   API_PUBLIC_URL: ${API_PUBLIC_URL:-https://api.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
@@ -221,9 +227,11 @@ services:
   # API : applique les migrations de la base à chaque démarrage (commande de l'image : migrate puis server)
   api:
     <<: *sans-capacites
-    build:
-      context: ../..
+    # Image construite depuis le dépôt de l'API (son Dockerfile), à la version de la branche d'environnement
+    build: &construction-api
+      context: https://github.com/bicher20/wisal-backend.git#${WISAL_BRANCHE_APPLIS:-production}
       dockerfile: Dockerfile
+      secrets: [GIT_AUTH_TOKEN]
     image: wisal-backend:dokploy${WISAL_SUFFIXE:-}
     restart: unless-stopped
     # Au démarrage : 1) publication idempotente du modèle OpenFGA (identifiants exportés pour le processus),
@@ -266,9 +274,7 @@ services:
   worker:
     <<: *sans-capacites
     # Même image que l'API (même construction, servie par le cache)
-    build:
-      context: ../..
-      dockerfile: Dockerfile
+    build: *construction-api
     image: wisal-backend:dokploy${WISAL_SUFFIXE:-}
     restart: unless-stopped
     read_only: true
@@ -318,7 +324,7 @@ services:
       # Lecture seule ; Caddy ne sert que /srv/storage/public (racine du serveur de fichiers) : la zone privée
       # n'est jamais exposée (même règle que l'ancien Caddyfile)
       - storage:/srv/storage:ro
-      # Carte du Maroc construite sur l'hôte par deploy/maps/build-morocco.sh (hors Dokploy, mise à jour mensuelle)
+      # Carte du Maroc construite sur l'hôte par maps/build-morocco.sh (hors Dokploy, mise à jour mensuelle)
       - type: bind
         source: ${TILES_HOST_DIR:-/srv/wisal/maps/public}
         target: /srv/maps
@@ -343,7 +349,7 @@ services:
     logging: *logging
 
   # Géocodage de secours (Photon, OpenStreetMap du Maroc) : démarré seulement si COMPOSE_PROFILES=secours
-  # est ajouté aux variables Dokploy, une fois l'index importé (deploy/photon/README.md).
+  # est ajouté aux variables Dokploy, une fois l'index importé (photon/README.md).
   photon:
     <<: *hardening
     profiles: ["secours", "fallback", "geocoding"]
@@ -450,6 +456,12 @@ networks:
     internal: true
   dokploy-network:
     external: true
+
+# Lecture du dépôt privé wisal-backend pendant la construction (BuildKit : secret prédéfini GIT_AUTH_TOKEN,
+# authentification « x-access-token » de GitHub). Jeton à granularité fine, lecture seule du contenu (docs/09 § 6).
+secrets:
+  GIT_AUTH_TOKEN:
+    environment: WISAL_GITHUB_TOKEN
 
 # Volumes nommés persistants (jamais supprimés par un redéploiement ; compatibles « Volume Backups » de Dokploy)
 volumes:

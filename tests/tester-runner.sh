@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Tests de deploy/installer-runner-github.sh et des workflows « runner conditionnel », sans serveur ni GitHub :
+# Tests de scripts/installer-runner-github.sh et des workflows « runner conditionnel », sans serveur ni GitHub :
 #  - simulation (--dry-run) : étapes attendues, jamais de groupe docker, archive vérifiée par empreinte, refus d'un dépôt public ;
 #  - fichiers générés : unité systemd durcie et plafonnée, .env vers le Docker rootless, nettoyage réellement exécuté
 #    (efface l'espace de travail, refuse tout chemin hors de _work, y compris par lien symbolique) ;
-#  - workflows : runs-on = machines GitHub par défaut, runner « self-hosted + wisal » seulement si RUNNER=self-hosted,
-#    jamais pour une PR de fork ; étape apt réservée aux machines GitHub.
-# Usage : bash deploy/dokploy/tests/tester-runner.sh   → RUNNER_TEST_OK
+#  - workflows (celui de wisal-deploy et ceux des 3 dépôts applicatifs trouvés dans WISAL_APPLIS, par défaut .applis/
+#    puis le dossier parent) : runs-on = machines GitHub par défaut, runner « self-hosted + wisal » seulement si
+#    RUNNER=self-hosted, jamais pour une PR de fork ; étape apt réservée aux machines GitHub.
+#    Avec WISAL_APPLIS défini (CI), les workflows des 3 dépôts doivent tous être présents.
+# Usage : bash tests/tester-runner.sh   → RUNNER_TEST_OK
 # shellcheck disable=SC2319  # « [[ condition ]]; verifier $? » : code de la condition voulu
 set -uo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
-RACINE_DEPOT="$(cd "$ICI/../../.." && pwd)"
-SCRIPT="$RACINE_DEPOT/deploy/installer-runner-github.sh"
+RACINE_DEPOT="$(cd "$ICI/.." && pwd)"
+SCRIPT="$RACINE_DEPOT/scripts/installer-runner-github.sh"
+if [[ -n "${WISAL_APPLIS:-}" ]]; then APPLIS="$(cd "$WISAL_APPLIS" && pwd)"; OBLIGATOIRES=1
+elif [[ -d "$RACINE_DEPOT/.applis" ]]; then APPLIS="$RACINE_DEPOT/.applis"; OBLIGATOIRES=0
+else APPLIS="$(cd "$RACINE_DEPOT/.." && pwd)"; OBLIGATOIRES=0; fi
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echecs=0; total=0
 verifier() { total=$((total + 1)); if [[ "$1" == 0 ]]; then printf '  ok  %s\n' "$2"; else printf '  KO  %s\n' "$2"; echecs=$((echecs + 1)); fi; }
@@ -68,9 +73,9 @@ DOCKER_HOST=unix:///inexistant GITHUB_WORKSPACE="$TMP/r/_work/wisal-front/wisal-
 grep -q 'DOCKER_HOST:-}" == unix:///run/user/' "$N"; verifier $? "conteneurs effacés seulement sur le Docker rootless du runner"
 
 echo "Workflows"
-python3 - "$RACINE_DEPOT" <<'PY'
+python3 - "$RACINE_DEPOT" "$APPLIS" "$OBLIGATOIRES" <<'PY'
 import os, sys, yaml
-racine = sys.argv[1]
+racine, applis, obligatoires = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 ATTENDU = ("${{ vars.RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || "
            "github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[\"self-hosted\",\"wisal\"]') || 'ubuntu-latest' }}")
 
@@ -89,13 +94,18 @@ for entree, attendu in cas:
     erreurs += not ok
     print(("  ok  " if ok else "  KO  ") + f"RUNNER={entree[0]} {entree[1]} {entree[2] or ''} → {attendu}")
 
-fichiers = [os.path.join(racine, '.github/workflows', f) for f in ('ci.yml', 'email-test.yml')]
-for frere in ('wisal-front', 'wisal-admin'):
-    f = os.path.join(racine, '..', frere, '.github/workflows/ci.yml')
-    if os.path.exists(f): fichiers.append(f)
+fichiers = [os.path.join(racine, '.github/workflows/ci.yml')]
+attendus = [('wisal-backend', 'ci.yml'), ('wisal-backend', 'email-test.yml'), ('wisal-front', 'ci.yml'), ('wisal-admin', 'ci.yml')]
+for depot, nom in attendus:
+    f = os.path.join(applis, depot, '.github/workflows', nom)
+    if os.path.exists(f):
+        fichiers.append(f)
+    else:
+        erreurs += obligatoires
+        print(("  KO  " if obligatoires else "  --  ") + f"{depot}/.github/workflows/{nom} absent de {applis}" + ("" if obligatoires else " (non vérifié)"))
 for f in fichiers:
     w = yaml.safe_load(open(f, encoding='utf-8'))
-    nom = os.path.relpath(f, os.path.join(racine, '..'))
+    nom = 'wisal-deploy/' + os.path.relpath(f, racine) if f.startswith(racine + os.sep) else os.path.relpath(f, applis)
     for job, j in w['jobs'].items():
         ok = j.get('runs-on') == ATTENDU
         erreurs += not ok

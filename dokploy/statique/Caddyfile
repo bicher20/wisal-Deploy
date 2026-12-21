@@ -1,6 +1,6 @@
 # Serveur statique interne de Wisal (déploiement Dokploy) — HTTP seul : Traefik (Dokploy) termine le HTTPS,
-# ajoute HSTS/nosniff/Referrer-Policy (deploy/dokploy/traefik/wisal.yml) et transmet le nom d'hôte d'origine.
-# Repris des blocs « media » et « tuiles » de l'ancien deploy/Caddyfile (mêmes en-têtes, mêmes règles de cache).
+# ajoute HSTS/nosniff/Referrer-Policy (dokploy/traefik/wisal.yml) et transmet le nom d'hôte d'origine.
+# Repris des blocs « media » et « tuiles » de l'ancien secours-caddy/Caddyfile (mêmes en-têtes, mêmes règles de cache).
 {
 	admin off
 	auto_https off
@@ -29,7 +29,7 @@
 	}
 	# Pas de compression HTTP ici : photos WebP, vidéos MP4 et affiches sont déjà compressées (gzip/brotli n'y gagnent
 	# rien et coûteraient du processeur). Cache « immutable » : chaque fichier a une adresse unique (UUID) ; un média
-	# remplacé dans la médiathèque change d'adresse (?v=<version>), voir docs/rubriques/stockage.md.
+	# remplacé dans la médiathèque change d'adresse (?v=<version>), voir wisal-backend/docs/rubriques/stockage.md.
 	# Fichiers cachés, écritures interrompues (*.tmp-*) et méthodes d'écriture refusés
 	@caches path /.* */.* *.tmp-*
 	respond @caches 404
@@ -38,8 +38,8 @@
 	file_server
 }
 
-# tiles.<domaine> : carte du Maroc (PMTiles statiques, docs/10-cartes.md), construite sur l'hôte par
-# deploy/maps/build-morocco.sh dans /srv/wisal/maps/public (monté en lecture seule sur /srv/maps).
+# tiles.<domaine> : carte du Maroc (PMTiles statiques, wisal-backend/docs/10-cartes.md), construite sur l'hôte par
+# maps/build-morocco.sh dans /srv/wisal/maps/public (monté en lecture seule sur /srv/maps).
 # Pas de serveur de tuiles : le navigateur lit l'archive par requêtes HTTP Range (206), gérées par file_server.
 :8081 {
 	root * /srv/maps

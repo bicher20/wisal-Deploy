@@ -4,12 +4,12 @@ Objectif : que Marouane, non spécialiste serveur, mette Wisal en ligne en suiva
 automatiquement. Procédure : **docs/09-deploiement.md, « Mise en ligne en 10 étapes »** ; détails § 18 à 21.
 
 ## Livrables
-- `deploy/wisal-doctor.sh` : vérification ✔/✘ avec correction, sur le serveur ou `--depuis-mon-poste` ; « WISAL PRÊT » sinon liste.
+- `scripts/wisal-doctor.sh` : vérification ✔/✘ avec correction, sur le serveur ou `--depuis-mon-poste` ; « WISAL PRÊT » sinon liste.
   Jamais de valeur secrète affichée. Groupes : dns, mail, tls, entetes, ports, acces, api, services, env, cmi, google, sauvegarde, systeme.
-- `deploy/generer-secrets.sh` (+ équivalent PowerShell dans docs/09 § 21) : secrets internes en local, droits 600, 2 blocs à coller.
-- `deploy/installer-runner-github.sh` + workflows des 3 dépôts : runner auto-hébergé activé par la variable `RUNNER=self-hosted`.
-- Recette `test.wisal.ma` : même compose (variables `WISAL_SUFFIXE`, `WEB_URL`…), `deploy/dokploy/recette/`, `traefik/wisal-recette.yml`.
-- API : `EMAIL_REDIRECT_TO` (src/shared/email/redirect.ts) — tous les e-mails de la recette vers une adresse ; `DEMO_DATA_ALLOWED`
+- `scripts/generer-secrets.sh` (+ équivalent PowerShell dans docs/09 § 21) : secrets internes en local, droits 600, 2 blocs à coller.
+- `scripts/installer-runner-github.sh` + workflows des 3 dépôts (et de wisal-deploy depuis le 21/12) : runner auto-hébergé activé par la variable `RUNNER=self-hosted`.
+- Recette `test.wisal.ma` : même compose (variables `WISAL_SUFFIXE`, `WEB_URL`…), `dokploy/recette/`, `traefik/wisal-recette.yml`.
+- API (dépôt wisal-backend) : `EMAIL_REDIRECT_TO` (src/shared/email/redirect.ts) — tous les e-mails de la recette vers une adresse ; `DEMO_DATA_ALLOWED`
   et `DEMO_ACCOUNTS_FILE=/tmp/…` passés par le compose.
 
 ## Décisions (tranchées par prudence, à valider par Marouane)
@@ -33,3 +33,9 @@ automatiquement. Procédure : **docs/09-deploiement.md, « Mise en ligne en 10 �
 - Installation réelle du runner (rootless, AppArmor, systemd) : testée en simulation, fichiers générés et nettoyage exécutés.
 - Bloc PowerShell (pas de PowerShell dans l'environnement de test).
 - wisal-doctor contre de vrais services Docker/Dokploy : sondes testées sur serveurs HTTP/TLS locaux et en mode simulé.
+
+## Suite (21/12/2026) : dépôt séparé wisal-deploy
+Le kit, le compose, Traefik, les sauvegardes et le guide ont quitté `wisal-backend/deploy/` pour ce dépôt (historique
+conservé). Ajouts : `scripts/versions.sh` (versions déployées dans `versions.env`, branches d'environnement
+`production` / `recette`, retour arrière) et `tests/tester-versions.sh` ; `tests/verifier-env-api.py` (cohérence entre
+`env.schema.json` de l'API et le compose). Voir le README du dépôt.

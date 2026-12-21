@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Tests de deploy/wisal-doctor.sh, sans serveur ni Internet :
+# Tests de scripts/wisal-doctor.sh, sans serveur ni Internet :
 #  1. fonctions de bas niveau (plages IP Cloudflare, lecture DNS sur HTTPS, en-têtes HTTP réels sur un serveur local,
 #     ports, certificats réels produits par openssl) ;
 #  2. mode simulé : une installation « tout vert » donne WISAL PRÊT (serveur et poste, production et recette),
 #     puis chaque panne, introduite seule, est détectée avec sa correction et fait échouer le bilan ;
 #  3. aucune valeur secrète des variables d'environnement n'apparaît jamais dans la sortie.
-# Usage : bash deploy/dokploy/tests/tester-doctor.sh   → DOCTOR_TEST_OK
+# Usage : bash tests/tester-doctor.sh   → DOCTOR_TEST_OK
 # « [[ condition ]]; verifier $? … » : code de la condition voulu (SC2319). Le script testé est chargé par chemin
 # calculé (SC1090/SC1091) ; les fausses commandes dig/curl/command remplacent les vraies dans p_dns (SC2329) ;
 # les accents graves des réponses simulées sont du texte (SC2016).
 # shellcheck disable=SC2319,SC1090,SC1091,SC2329,SC2016
 set -uo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
-DOCTOR="$ICI/../../wisal-doctor.sh"
+DOCTOR="$ICI/../scripts/wisal-doctor.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"; [[ -n "${PID_HTTP:-}" ]] && kill "$PID_HTTP" 2>/dev/null; [[ -n "${PID_TLS:-}" ]] && kill "$PID_TLS" 2>/dev/null' EXIT
 echecs=0; total=0

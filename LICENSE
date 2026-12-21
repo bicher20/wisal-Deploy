@@ -1,0 +1,12 @@
+Copyright (c) 2026 ALL MEDICAL SARL AU (RC Meknès 39985). Tous droits réservés.
+
+Ce dépôt et l'ensemble de son contenu (configuration, scripts, documentation) sont la propriété exclusive
+d'ALL MEDICAL SARL AU, éditeur de Wisal.ma. Logiciel propriétaire et confidentiel.
+
+Aucune licence n'est accordée. Toute reproduction, diffusion, modification, publication ou utilisation, totale ou
+partielle, est interdite sans l'autorisation écrite préalable d'ALL MEDICAL SARL AU, à l'exception de l'usage
+interne par les personnes qu'elle a expressément habilitées pour l'exploitation de Wisal.ma.
+
+Les logiciels tiers utilisés (Dokploy, Traefik, PostgreSQL/PostGIS, Redis, OpenFGA, ClamAV, Caddy, restic, Photon,
+Protomaps…) restent soumis à leurs licences respectives ; ils sont téléchargés depuis leurs sources officielles et
+ne sont pas redistribués par ce dépôt.

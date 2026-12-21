@@ -1,6 +1,6 @@
 # Déploiement Dokploy de Wisal (production)
 
-Guide pas à pas : **[docs/09-deploiement.md](../../docs/09-deploiement.md)**.
+Guide pas à pas : **[docs/09-deploiement.md](../docs/09-deploiement.md)**.
 
 | Fichier | Rôle |
 |---|---|
@@ -13,18 +13,20 @@ Guide pas à pas : **[docs/09-deploiement.md](../../docs/09-deploiement.md)**.
 | `recette/` | Environnement de recette test.wisal.ma (même compose, autre instance) : `env.exemple`, `README.md`. Routage : `traefik/wisal-recette.yml`. |
 | `tests/` | `verifier-config.py` (compose prod + recette, simulation du routage Traefik, doc et guide J0), `tester-statique.sh` (vrai Caddy), `tester-sauvegarde.sh` (sauvegarde + restauration réelles), `tester-doctor.sh`, `tester-secrets.sh`, `tester-runner.sh` (kit de déploiement). |
 
-Le site (`wisal-front`) et l'admin (`wisal-admin`) sont des **Applications** Dokploy construites depuis leurs propres dépôts (App Names exacts `wisal-front` et `wisal-admin`).
+L'API et le worker sont construits depuis le dépôt `wisal-backend` (son Dockerfile), branche d'environnement `production` (`recette` en recette). Le site (`wisal-front`) et l'admin (`wisal-admin`) sont des **Applications** Dokploy construites depuis leurs propres dépôts, même branche (App Names exacts `wisal-front` et `wisal-admin`). Les branches sont placées sur les versions de `versions.env` par `scripts/versions.sh publier`.
 
-Kit de déploiement (dans `deploy/`) : `wisal-doctor.sh` (vérification ✔/✘ → « WISAL PRÊT »), `generer-secrets.sh` (secrets sur le poste de Marouane), `installer-runner-github.sh` (CI sur le serveur). Guide J0 en 10 étapes : haut de `docs/09-deploiement.md`.
+Kit de déploiement (dans `scripts/`) : `wisal-doctor.sh` (vérification ✔/✘ → « WISAL PRÊT »), `generer-secrets.sh` (secrets sur le poste de Marouane), `installer-runner-github.sh` (CI sur le serveur), `versions.sh` (versions déployées, retour arrière). Guide J0 en 10 étapes : haut de `docs/09-deploiement.md`.
 
 Contrôles locaux :
 
 ```bash
-python3 deploy/dokploy/tests/verifier-config.py            # CONFIG_DOKPLOY_OK
-CADDY=caddy deploy/dokploy/tests/tester-statique.sh        # STATIQUE_TEST_OK
-PGHOST=/tmp RESTIC_BIN=/chemin/restic deploy/dokploy/tests/tester-sauvegarde.sh   # SAUVEGARDE_TEST_OK (PostgreSQL 16 + restic ≥ 0.17)
-bash deploy/dokploy/tests/tester-doctor.sh                 # DOCTOR_TEST_OK
-bash deploy/dokploy/tests/tester-secrets.sh                # SECRETS_TEST_OK
-bash deploy/dokploy/tests/tester-runner.sh                 # RUNNER_TEST_OK
-shellcheck -x deploy/*.sh deploy/dokploy/*/*.sh
+python3 tests/verifier-config.py            # CONFIG_DOKPLOY_OK
+CADDY=caddy tests/tester-statique.sh        # STATIQUE_TEST_OK
+PGHOST=/tmp RESTIC_BIN=/chemin/restic tests/tester-sauvegarde.sh   # SAUVEGARDE_TEST_OK (PostgreSQL 16 + restic ≥ 0.17)
+bash tests/tester-doctor.sh                 # DOCTOR_TEST_OK
+bash tests/tester-secrets.sh                # SECRETS_TEST_OK
+bash tests/tester-runner.sh                 # RUNNER_TEST_OK (WISAL_APPLIS=dossier des 3 dépôts pour vérifier leurs workflows)
+bash tests/tester-versions.sh               # VERSIONS_TEST_OK
+python3 tests/verifier-env-api.py --applis ..   # ENV_API_OK (env.schema.json de l'API ↔ compose)
+shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh tests/*.sh maps/*.sh secours-caddy/*.sh
 ```

@@ -2,7 +2,7 @@
 # Installe sur le serveur Wisal un « runner » GitHub Actions auto-hébergé : la CI tourne sur le serveur au lieu des
 # minutes payantes de GitHub. Un runner par dépôt (les dépôts sont sous un compte personnel : pas de runner partagé).
 #
-#   sudo bash installer-runner-github.sh --depot wisal-backend      # puis wisal-front, puis wisal-admin
+#   sudo bash installer-runner-github.sh --depot wisal-backend      # puis wisal-front, wisal-admin et wisal-deploy
 #   sudo bash installer-runner-github.sh --depot wisal-front --dry-run   # affiche ce qui serait fait
 #   sudo bash installer-runner-github.sh --depot wisal-front --desinstaller
 #
@@ -41,8 +41,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case "$DEPOT" in
-  wisal-backend|wisal-front|wisal-admin) ;;
-  *) echo "--depot attend wisal-backend, wisal-front ou wisal-admin" >&2; exit 2 ;;
+  wisal-backend|wisal-front|wisal-admin|wisal-deploy) ;;
+  *) echo "--depot attend wisal-backend, wisal-front, wisal-admin ou wisal-deploy" >&2; exit 2 ;;
 esac
 [[ "$PROPRIETAIRE" =~ ^[A-Za-z0-9-]+$ ]] || { echo "Propriétaire GitHub invalide" >&2; exit 2; }
 

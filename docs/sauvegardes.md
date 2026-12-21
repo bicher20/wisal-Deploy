@@ -6,7 +6,7 @@ mise à jour de restic) : **`docs/09-deploiement.md` section 13**. Ce fichier co
 ## Décisions
 1. **restic** remplace l'archive age complète de chaque nuit (comparatif restic / Borg / Kopia : docs/09 § 13.0).
    Binaire officiel GitHub, version 0.18.1 **épinglée par empreinte SHA-256** (amd64 et arm64) dans
-   `deploy/dokploy/sauvegarde/Dockerfile` ; la construction échoue si l'empreinte diffère.
+   `dokploy/sauvegarde/Dockerfile` ; la construction échoue si l'empreinte diffère.
 2. **Un dépôt restic par destination** : netcup Storage Space (`/externe/wisal-restic`, décision du 18/12 conservée) et,
    si `BACKUP_S3_BUCKET` est renseigné, un S3 compatible (natif dans restic : rclone retiré de l'image). Plus aucune copie
    sur le disque du serveur (seul le cache restic et les vidages pendant la sauvegarde, effacés ensuite). Sans
@@ -26,7 +26,7 @@ mise à jour de restic) : **`docs/09-deploiement.md` section 13**. Ce fichier co
    lu par l'automatisation « Contrôle des sauvegardes » et le healthcheck) et `.derniere-verification`. Journal
    `/sauvegardes/journal.log`.
 7. **Transition** : les anciennes archives age expirent selon l'ancienne règle (14 j serveur, 60 j Storage Space) ; garder
-   la clé privée age jusque-là. La voie de secours Caddy (`deploy/backup.sh`) n'est pas modifiée.
+   la clé privée age jusque-là. La voie de secours Caddy (`secours-caddy/backup.sh`) n'est pas modifiée.
 8. **Autovacuum** plus réactif (compose : `autovacuum_vacuum_scale_factor=0.05`, `analyze 0.02`, `insert 0.05`, naptime
    30 s) + **VACUUM (ANALYZE)** hebdomadaire par le worker (dimanche 5 h 15, heure du Maroc, après la sauvegarde).
 9. **Journal d'audit** : rétention réglable `audit.retentionMonths` (défaut 60 mois = 5 ans, bornes 12–120), purge nocturne
@@ -47,14 +47,14 @@ Avant : 14 archives complètes sur le serveur + 60 sur le Storage Space. Après 
 +164 ko pour une 2e sauvegarde après l'ajout d'une photo de 150 ko.
 
 ## Tests
-- `deploy/dokploy/tests/tester-sauvegarde.sh` (RESTIC_BIN=…) : 43 contrôles (incrémental, restauration exacte sur base
+- `tests/tester-sauvegarde.sh` (RESTIC_BIN=…) : 43 contrôles (incrémental, restauration exacte sur base
   vierge, photographie précédente, mauvais mot de passe, rotation 7/4/6 et réglable, vérification et corruption détectée,
   refus de configuration, santé) → `SAUVEGARDE_TEST_OK`.
-- `deploy/dokploy/tests/verifier-config.py` : épinglage restic, rotation, vérification, autovacuum, mot de passe absent de
+- `tests/verifier-config.py` : épinglage restic, rotation, vérification, autovacuum, mot de passe absent de
   l'API et du worker.
-- `tests/sauvegardes.test.ts` (vitest) : corbeille réglable (droits, bornes, date d'effacement, journal, pas
+- wisal-backend `tests/sauvegardes.test.ts` (vitest) : corbeille réglable (droits, bornes, date d'effacement, journal, pas
   d'effacement surprise), journal d'audit ajout seul + rétention (défaut, réglage, lots), VACUUM.
-- Admin : `src/__tests__/trash-days.test.tsx`, `src/__tests__/stockage-tab.test.tsx`.
+- wisal-admin : `src/__tests__/trash-days.test.tsx`, `src/__tests__/stockage-tab.test.tsx`.
 
 ## À confirmer par Marouane
 - Écart de sécurité restic / age (décision 3) ; alternative : garder age + rotation GFS sans déduplication.

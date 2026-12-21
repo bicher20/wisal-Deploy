@@ -1,9 +1,9 @@
-# Routage public de Wisal.ma par le Traefik de Dokploy (fournisseur « file »), équivalent de l'ancien deploy/Caddyfile.
+# Routage public de Wisal.ma par le Traefik de Dokploy (fournisseur « file »), équivalent de l'ancien secours-caddy/Caddyfile.
 #
 # INSTALLATION (une fois, puis à chaque modification de ce fichier dans le dépôt) :
 #   Dokploy → menu « Traefik File System » (/dashboard/traefik) → dossier « dynamic » → créer le fichier « wisal.yml »
 #   → coller ce contenu → Save. Traefik le relit tout seul (surveillance du dossier), sans redémarrage.
-#   (Ou, en SSH : sudo cp deploy/dokploy/traefik/wisal.yml /etc/dokploy/traefik/dynamic/wisal.yml)
+#   (Ou, en SSH : sudo cp dokploy/traefik/wisal.yml /etc/dokploy/traefik/dynamic/wisal.yml)
 #   Nom de fichier propre à Wisal : Dokploy ne le régénère jamais (il gère <appName>.yml et middlewares.yml).
 #
 # PRÉREQUIS de nommage (sinon « Bad Gateway ») :
@@ -212,7 +212,7 @@ http:
       loadBalancer:
         servers:
           - url: "http://wisal-admin:3200"
-    # Services du Compose (alias réseau fixés dans deploy/dokploy/docker-compose.yml)
+    # Services du Compose (alias réseau fixés dans dokploy/docker-compose.yml)
     wisal-api:
       loadBalancer:
         servers:

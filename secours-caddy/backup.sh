@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# VOIE DE SECOURS SANS DOKPLOY (en production : service « sauvegarde » de deploy/dokploy/).
+# VOIE DE SECOURS SANS DOKPLOY (en production : service « sauvegarde » de dokploy/).
 # Sauvegarde quotidienne Wisal : bases PostgreSQL (wisal + openfga) et fichiers (volume storage).
 # À lancer depuis la racine du dépôt, par cron (voir docs/09-deploiement.md) :
-#   30 3 * * * cd /opt/wisal/wisal-backend && ./deploy/backup.sh >> /var/log/wisal-backup.log 2>&1
+#   30 3 * * * cd /opt/wisal/wisal-deploy && ./secours-caddy/backup.sh >> /var/log/wisal-backup.log 2>&1
 # Copie hors du VPS : si RCLONE_REMOTE est défini dans .env (ex. « b2:wisal-backups »), les archives y sont envoyées.
 set -euo pipefail
 # Archives lisibles par le seul propriétaire (données personnelles)
@@ -17,7 +17,7 @@ set +a
 DIR="${BACKUP_DIR:-/var/backups/wisal}"
 KEEP="${BACKUP_RETENTION_DAYS:-14}"
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
-DC=(docker compose -f deploy/docker-compose.yml --env-file .env)
+DC=(docker compose -f secours-caddy/docker-compose.yml --env-file .env)
 
 mkdir -p "$DIR"
 chmod 700 "$DIR"
@@ -28,7 +28,7 @@ for db in wisal openfga; do
 done
 
 # Fichiers (photos publiques et documents privés), lus depuis le conteneur API
-"${DC[@]}" exec -T api tar -C /app --exclude='*-sm.webp' --exclude='*.tmp-*' --exclude=storage/quarantaine -czf - storage > "$DIR/storage-$STAMP.tar.gz"  # vignettes régénérables, temporaires et quarantaine exclus (docs/rubriques/stockage.md)
+"${DC[@]}" exec -T api tar -C /app --exclude='*-sm.webp' --exclude='*.tmp-*' --exclude=storage/quarantaine -czf - storage > "$DIR/storage-$STAMP.tar.gz"  # vignettes régénérables, temporaires et quarantaine exclus (wisal-backend/docs/rubriques/stockage.md)
 
 # Vérification minimale : archives non vides et lisibles
 for f in "$DIR/wisal-$STAMP.dump" "$DIR/openfga-$STAMP.dump" "$DIR/storage-$STAMP.tar.gz"; do

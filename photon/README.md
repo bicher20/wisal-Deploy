@@ -24,21 +24,21 @@ Les fichiers `photon-dump-*.jsonl.zst` (format JSON, plus petits) s'importent av
 ## 2. Importer (voie A, extrait JSON)
 
 ```bash
-cd /opt/wisal/wisal-backend
+cd /opt/wisal/wisal-deploy
 export PHOTON_VERSION=1.3.0             # = version de l'extrait téléchargé
-docker compose -f deploy/docker-compose.yml --profile geocoding build photon
+docker compose -f secours-caddy/docker-compose.yml --profile geocoding build photon
 
 # Téléchargement (nom exact à relever à l'étape 1)
 mkdir -p /srv/wisal/photon-import && cd /srv/wisal/photon-import
 curl -fLO https://download1.graphhopper.com/public/africa/morocco/<fichier>.jsonl.zst
 
 # Import dans le volume photondata (le service doit être arrêté)
-docker compose -f /opt/wisal/wisal-backend/deploy/docker-compose.yml --profile geocoding run --rm -T \
+docker compose -f /opt/wisal/wisal-deploy/secours-caddy/docker-compose.yml --profile geocoding run --rm -T \
   -v /srv/wisal/photon-import:/import:ro photon \
   sh -c 'zstd -dc /import/<fichier>.jsonl.zst | java $JAVA_OPTS -jar /opt/photon/photon.jar import -import-file - -data-dir /photon -country-codes ma -languages fr,en,ar'
 
-docker compose -f /opt/wisal/wisal-backend/deploy/docker-compose.yml --profile geocoding up -d photon
-docker compose -f /opt/wisal/wisal-backend/deploy/docker-compose.yml exec photon curl -s http://127.0.0.1:2322/status
+docker compose -f /opt/wisal/wisal-deploy/secours-caddy/docker-compose.yml --profile geocoding up -d photon
+docker compose -f /opt/wisal/wisal-deploy/secours-caddy/docker-compose.yml exec photon curl -s http://127.0.0.1:2322/status
 ```
 
 Pour une base prête (`photon-db-*.tar.bz2`) : extraire dans le volume `photondata` (`tar -xjf … -C <volume>`), puis démarrer.
@@ -73,7 +73,7 @@ Extrait (voie A) — tâche cron mensuelle, sans coupure :
 
 ## 6. Valider la qualité (obligatoire avant la mise en production)
 
-Depuis le dépôt cloné sur le serveur (Photon n'étant joignable que sur le réseau Docker interne) :
+Depuis le dépôt **wisal-backend** (le script d'évaluation est du code applicatif) cloné sur le serveur (Photon n'étant joignable que sur le réseau Docker interne) :
 
 ```bash
 cd /opt/wisal/wisal-backend
@@ -82,7 +82,7 @@ docker run --rm --network "$NET" -v "$PWD":/app -w /app node:22-alpine \
   sh -c 'npm ci --ignore-scripts --silent && PHOTON_URL=http://photon:2322 npx tsx scripts/geocoding-eval.ts --min=80 --json=/app/geocoding-eval.json'
 ```
 
-Le script teste 38 requêtes réelles sur Casablanca, Rabat, Marrakech et Tanger (villes, quartiers, rues, lieux connus, arabe, fautes de frappe, recherche inverse) et donne le pourcentage de résultats pertinents par ville et par catégorie. Joindre le rapport à la décision de mise en production. **Ne pas annoncer une couverture suffisante sans ce rapport.** Si le score est insuffisant : évaluer MapTiler (voir `docs/rubriques/geocoding.md`) — aucun usage payant sans accord de Marouane.
+Le script teste 38 requêtes réelles sur Casablanca, Rabat, Marrakech et Tanger (villes, quartiers, rues, lieux connus, arabe, fautes de frappe, recherche inverse) et donne le pourcentage de résultats pertinents par ville et par catégorie. Joindre le rapport à la décision de mise en production. **Ne pas annoncer une couverture suffisante sans ce rapport.** Si le score est insuffisant : évaluer MapTiler (voir `wisal-backend/docs/rubriques/geocoding.md`) — aucun usage payant sans accord de Marouane.
 
 ## Licence
 

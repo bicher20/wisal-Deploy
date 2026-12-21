@@ -2,9 +2,9 @@
 # Génère, SUR VOTRE ORDINATEUR, tous les secrets internes de Wisal dans un fichier local à coller dans Dokploy.
 # Rien n'est envoyé nulle part : aucun accès réseau, aucune copie ailleurs que dans le fichier créé.
 #
-#   bash deploy/generer-secrets.sh                 # production → wisal-secrets-AAAA-MM-JJ.env
-#   bash deploy/generer-secrets.sh --recette       # recette test.wisal.ma → wisal-recette-secrets-AAAA-MM-JJ.env
-#   bash deploy/generer-secrets.sh --dossier ~/Coffre
+#   bash scripts/generer-secrets.sh                 # production → wisal-secrets-AAAA-MM-JJ.env
+#   bash scripts/generer-secrets.sh --recette       # recette test.wisal.ma → wisal-recette-secrets-AAAA-MM-JJ.env
+#   bash scripts/generer-secrets.sh --dossier ~/Coffre
 #
 # Linux et macOS (bash 3.2+, openssl ou /dev/urandom). Windows : instructions PowerShell dans docs/09-deploiement.md
 # (section 21). Le fichier est créé avec les droits 600 (lisible par vous seul) et n'est jamais écrasé.
@@ -102,6 +102,8 @@ REVALIDATE_TOKEN=$REVALIDATE_TOKEN
 # RESEND_API_KEY         Resend → API Keys → Create API Key : permission « Sending access », domaine mail.wisal.ma
 # RESEND_WEBHOOK_SECRET  Resend → Webhooks → Add endpoint : https://$([[ $INSTANCE == recette ]] && echo api-test || echo api).wisal.ma/api/webhooks/resend,
 #                        événements email.* → ouvrir l'endpoint → « Signing secret » (whsec_…)
+# WISAL_GITHUB_TOKEN     GitHub → Settings → Developer settings → Fine-grained tokens : dépôt wisal-backend seulement,
+#                        Contents : Read-only, expiration 1 an (docs/09 § 6) ; même jeton en production et en recette
 EOF
 if [[ $INSTANCE == recette ]]; then
 cat <<'EOF'
