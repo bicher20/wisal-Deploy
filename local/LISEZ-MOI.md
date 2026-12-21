@@ -9,7 +9,7 @@ Tout s'installe dans votre dossier personnel `C:\Users\<vous>\wisal-local`. Le s
 - Votre compte GitHub, qui doit avoir accès aux dépôts `bicher20/wisal-*`.
 
 ## Utilisation (double-clic)
-Copiez ce dossier `local` où vous voulez, par exemple sur le Bureau, puis :
+**Décompressez d'abord le ZIP** (clic droit → « Extraire tout… ») : les raccourcis ne marchent pas ouverts directement depuis le ZIP. Puis :
 
 | Fichier | Quand | Durée |
 |---|---|---|
