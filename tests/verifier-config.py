@@ -41,7 +41,9 @@ if sortie.returncode != 0:
     sys.exit(1)
 c = json.loads(sortie.stdout)
 svc = c["services"]
-attendus = {"postgres", "redis", "openfga-migrate", "openfga", "clamav", "api", "worker", "statique", "photon", "sauvegarde"}
+attendus = {"postgres", "redis", "openfga-migrate", "openfga", "clamav", "api", "worker", "statique", "photon", "sauvegarde",
+            "umami-init", "umami", "umami-admin"}
+PONCTUELS = {"openfga-migrate", "umami-init", "umami-admin"}  # tâches lancées à chaque déploiement, puis arrêtées
 verifier(set(svc) == attendus, f"services attendus ({', '.join(sorted(attendus))})")
 verifier(all(not s.get("ports") for s in svc.values()), "aucun port publié sur l'hôte")
 verifier(all("no-new-privileges:true" in (s.get("security_opt") or []) for s in svc.values()), "no-new-privileges partout")
@@ -51,8 +53,10 @@ for n in ("api", "worker", "statique", "sauvegarde"):
 for n in ("statique", "sauvegarde"):
     verifier(svc[n].get("user") == "1000:1000", f"{n} : utilisateur non root 1000")
 for n, s in svc.items():
-    if n != "openfga-migrate":
+    if n not in PONCTUELS:
         verifier(bool(s.get("healthcheck", {}).get("test")), f"{n} : healthcheck")
+    else:
+        verifier(s.get("restart") == "no", f"{n} : tâche ponctuelle (restart: no)")
 reseaux = c["networks"]
 verifier(reseaux["backend"].get("internal") is True, "réseau backend interne (sans Internet)")
 verifier(reseaux["dokploy-network"].get("external") is True, "dokploy-network externe (Traefik de Dokploy)")
@@ -61,6 +65,22 @@ for n in ("postgres", "redis", "openfga", "openfga-migrate"):
 for n in ("clamav", "photon"):
     verifier("dokploy-network" not in svc[n]["networks"] and "backend" not in svc[n]["networks"], f"{n} : ni Traefik ni bases")
 verifier("dokploy-network" not in svc["sauvegarde"]["networks"], "sauvegarde : pas sur le réseau de Traefik")
+# Mesure d'audience : Umami joint la base par le réseau interne et Traefik par son alias ; préparation sans Internet
+for n in ("umami-init", "umami-admin"):
+    verifier(set(svc[n]["networks"]) == {"backend"}, f"{n} : réseau interne uniquement")
+    verifier(svc[n].get("user") == "70:70", f"{n} : utilisateur non root")
+for n in ("umami", "umami-init", "umami-admin"):
+    verifier("ALL" in (svc[n].get("cap_drop") or []), f"{n} : cap_drop ALL")
+verifier(set(svc["umami"]["networks"]) == {"backend", "dokploy-network"}, "umami : réseau interne + Traefik (pas d'autre accès)")
+verifier("wisal-umami" in ((svc["umami"]["networks"].get("dokploy-network") or {}).get("aliases") or []), "alias wisal-umami sur dokploy-network")
+verifier(svc["umami"]["depends_on"].get("umami-init", {}).get("condition") == "service_completed_successfully", "umami démarre après la création de sa base")
+verifier(svc["umami-admin"]["depends_on"].get("umami", {}).get("condition") == "service_healthy", "mot de passe administrateur fixé une fois Umami prêt")
+ue = svc["umami"]["environment"]
+verifier(ue["DATABASE_URL"].startswith("postgresql://umami:") and ue["DATABASE_URL"].endswith("@postgres:5432/umami"), "umami : rôle et base dédiés (jamais l'utilisateur wisal)")
+verifier(ue.get("DISABLE_TELEMETRY") == "1" and ue.get("DISABLE_UPDATES") == "1", "umami : télémétrie et vérification de mise à jour coupées")
+verifier("@sha256:" in svc["umami"]["image"], "umami : image épinglée par empreinte (UMAMI_IMAGE)")
+verifier(svc["sauvegarde"]["environment"].get("SAUVEGARDE_BASES") == "wisal openfga umami", "sauvegarde : bases wisal, openfga et umami")
+verifier(svc["sauvegarde"]["depends_on"].get("umami-init", {}).get("condition") == "service_completed_successfully", "sauvegarde après la création de la base umami")
 alias = {n: (svc[n]["networks"].get("dokploy-network") or {}).get("aliases") or [] for n in ("api", "statique")}
 verifier("wisal-api" in alias["api"], "alias wisal-api sur dokploy-network")
 verifier("wisal-statique" in alias["statique"], "alias wisal-statique sur dokploy-network")
@@ -144,10 +164,10 @@ for nom, r in routeurs.items():
     if "websecure" in r["entryPoints"]:
         verifier(r.get("tls", {}).get("certResolver") == "letsencrypt", f"{nom} : certificat Let's Encrypt (résolveur Dokploy)")
 hotes = set(re.findall(r"Host\(`([^`]+)`\)", " ".join(r["rule"] for r in routeurs.values())))
-verifier(hotes == {"wisal.ma", "www.wisal.ma", "api.wisal.ma", "admin.wisal.ma", "media.wisal.ma", "tiles.wisal.ma"}, "6 noms publics routés")
+verifier(hotes == {"wisal.ma", "www.wisal.ma", "api.wisal.ma", "admin.wisal.ma", "media.wisal.ma", "tiles.wisal.ma", "stats.wisal.ma"}, "7 noms publics routés")
 urls = {n: s["loadBalancer"]["servers"][0]["url"] for n, s in services.items()}
 verifier(urls == {"wisal-site": "http://wisal-front:3000", "wisal-admin": "http://wisal-admin:3200", "wisal-api": "http://wisal-api:4000",
-                  "wisal-media": "http://wisal-statique:8080", "wisal-tuiles": "http://wisal-statique:8081"},
+                  "wisal-media": "http://wisal-statique:8080", "wisal-tuiles": "http://wisal-statique:8081", "wisal-umami": "http://wisal-umami:3000"},
          "services : noms Dokploy (wisal-front, wisal-admin) et alias du compose")
 verifier(mws["wisal-corps-api"]["buffering"]["maxRequestBodyBytes"] == 110 * 1024 * 1024, "API : envois limités à 110 Mio")
 verifier(mws["wisal-securite"]["headers"]["stsSeconds"] >= 31536000 and mws["wisal-securite"]["headers"]["contentTypeNosniff"], "HSTS 1 an + nosniff")
@@ -196,6 +216,10 @@ cas = [
     ("websecure", "admin.wisal.ma", "/connexion", "GET", "wisal-admin"),
     ("websecure", "media.wisal.ma", "/immo/a.webp", "GET", "wisal-media"),
     ("websecure", "tiles.wisal.ma", "/current.pmtiles", "GET", "wisal-tuiles"),
+    ("websecure", "stats.wisal.ma", "/websites", "GET", "wisal-stats"),
+    ("websecure", "stats.wisal.ma", "/api/send", "POST", "wisal-stats-collecte"),
+    ("websecure", "stats.wisal.ma", "/script.js", "GET", "wisal-stats-collecte"),
+    ("websecure", "stats.wisal.ma", "/api/websites/x/stats", "GET", "wisal-stats"),
     ("websecure", "pirate.example", "/", "GET", None),
     ("web", "wisal.ma", "/", "GET", "wisal-http"),
     ("web", "tiles.wisal.ma", "/x", "GET", "wisal-http"),
@@ -204,6 +228,8 @@ for entree, hote, chemin, methode, attendu in cas:
     obtenu = router(entree, hote, chemin, methode)
     verifier(obtenu == attendu, f"{entree} {methode} {hote}{chemin} → {attendu} (obtenu {obtenu})")
 verifier("wisal-interdit" in chaine("wisal-site-revalidation"), "revalidation refusée depuis Internet")
+verifier("wisal-interdit" in chaine("wisal-stats-collecte"), "collecte directe d'Umami refusée depuis Internet (l'API collecte)")
+verifier("wisal-panneau-cloudflare" in chaine("wisal-stats") and "wisal-noindex" in chaine("wisal-stats"), "tableau Umami : Cloudflare seulement (Access), jamais indexé")
 verifier("wisal-admin-ip" in chaine("wisal-admin") and "wisal-admin-ip" in chaine("wisal-api-admin"), "liste d'IP sur admin.* et /api/admin/*")
 verifier("wisal-admin-ip" not in chaine("wisal-api") and "wisal-admin-ip" not in chaine("wisal-site"), "liste d'IP absente du public")
 verifier("wisal-debit-site" in chaine("wisal-site"), "limite de débit devant le site")
@@ -265,11 +291,12 @@ for nom, r in tr["routers"].items():
         verifier("wisal-securite" in r["middlewares"], f"{nom} : en-têtes de sécurité")
         verifier("wisal-noindex" in r["middlewares"] or "wisal-interdit" in r["middlewares"], f"{nom} : jamais indexé")
 hotes_rec = set(re.findall(r"Host\(`([^`]+)`\)", " ".join(r["rule"] for r in tr["routers"].values())))
-verifier(hotes_rec == {"test.wisal.ma", "admin-test.wisal.ma", "api-test.wisal.ma", "media-test.wisal.ma"} and not (hotes_rec & hotes), "4 noms de recette, aucun en commun avec la production")
+verifier(hotes_rec == {"test.wisal.ma", "admin-test.wisal.ma", "api-test.wisal.ma", "media-test.wisal.ma", "stats-test.wisal.ma"} and not (hotes_rec & hotes), "5 noms de recette, aucun en commun avec la production")
 verifier(all(h.count(".") == 2 for h in hotes_rec), "noms de recette à un seul niveau sous wisal.ma")
 verifier({n: s["loadBalancer"]["servers"][0]["url"] for n, s in tr["services"].items()} ==
          {"wisal-test-site": "http://wisal-front-test:3000", "wisal-test-admin": "http://wisal-admin-test:3200",
-          "wisal-test-api": "http://wisal-api-test:4000", "wisal-test-media": "http://wisal-statique-test:8080"}, "recette : services vers les instances -test")
+          "wisal-test-api": "http://wisal-api-test:4000", "wisal-test-media": "http://wisal-statique-test:8080",
+          "wisal-test-umami": "http://wisal-umami-test:3000"}, "recette : services vers les instances -test")
 cas_rec = [
     ("websecure", "test.wisal.ma", "/", "GET", "wisal-test-site"),
     ("websecure", "test.wisal.ma", "/api/revalidate", "POST", "wisal-test-site-revalidation"),

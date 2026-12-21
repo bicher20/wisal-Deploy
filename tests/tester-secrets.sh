@@ -25,14 +25,14 @@ f=$(ls "$TMP/prod"/wisal-secrets-*.env 2>/dev/null | head -n 1)
 droits=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f"); [[ "$droits" == 600 ]]; verifier $? "droits 600 (mesuré : $droits)"
 v() { awk -F= -v n="$2" '$1 == n { print substr($0, length(n) + 2) }' "$1"; }
 ok_hex=0; valeurs=""
-for n in POSTGRES_PASSWORD REDIS_PASSWORD OPENFGA_PRESHARED_KEY JWT_SECRET TOKEN_PEPPER API_INTERNAL_TOKEN REVALIDATE_TOKEN; do
+for n in POSTGRES_PASSWORD REDIS_PASSWORD OPENFGA_PRESHARED_KEY JWT_SECRET TOKEN_PEPPER API_INTERNAL_TOKEN REVALIDATE_TOKEN UMAMI_DB_PASSWORD UMAMI_APP_SECRET UMAMI_ADMIN_PASSWORD; do
   x=$(v "$f" "$n" | head -n 1); [[ "$x" =~ ^[0-9a-f]{64}$ ]] || { ok_hex=1; echo "    $n invalide"; }
   valeurs="$valeurs$x"$'\n'
 done
-verifier $ok_hex "7 secrets internes de 64 caractères hexadécimaux (256 bits)"
+verifier $ok_hex "10 secrets internes de 64 caractères hexadécimaux (256 bits), mesure d'audience comprise"
 r=$(v "$f" BACKUP_RESTIC_PASSWORD); [[ "$r" =~ ^[A-Za-z0-9]{48}$ ]]; verifier $? "mot de passe restic : 48 lettres/chiffres (≥ 24 exigés par la sauvegarde)"
 valeurs="$valeurs$r"
-[[ $(printf '%s\n' "$valeurs" | grep -c .) == 8 && $(printf '%s\n' "$valeurs" | sort -u | grep -c .) == 8 ]]; verifier $? "8 valeurs toutes différentes"
+[[ $(printf '%s\n' "$valeurs" | grep -c .) == 11 && $(printf '%s\n' "$valeurs" | sort -u | grep -c .) == 11 ]]; verifier $? "11 valeurs toutes différentes"
 [[ $(v "$f" API_INTERNAL_TOKEN | sort -u | wc -l | tr -d ' ') == 1 && $(v "$f" API_INTERNAL_TOKEN | wc -l | tr -d ' ') == 2 ]]; verifier $? "API_INTERNAL_TOKEN identique dans le bloc Compose et le bloc wisal-front"
 [[ $(v "$f" REVALIDATE_TOKEN | sort -u | wc -l | tr -d ' ') == 1 && $(v "$f" REVALIDATE_TOKEN | wc -l | tr -d ' ') == 2 ]]; verifier $? "REVALIDATE_TOKEN identique dans les deux blocs"
 fuite=0; while read -r x; do [[ -n "$x" ]] && grep -qF "$x" <<<"$sortie" && fuite=1; done <<<"$valeurs"
@@ -51,6 +51,8 @@ if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
 import json,sys; c=json.load(open('$TMP/rendu.json'))
 assert c['services']['api']['environment']['JWT_SECRET']=='$(v "$f" JWT_SECRET | head -n1)'
 assert c['services']['sauvegarde']['environment']['BACKUP_RESTIC_PASSWORD']=='$r'
+assert c['services']['umami']['environment']['APP_SECRET']=='$(v "$f" UMAMI_APP_SECRET | head -n1)'
+assert c['services']['api']['environment']['UMAMI_PASSWORD']=='$(v "$f" UMAMI_ADMIN_PASSWORD | head -n1)'
 "; verifier $? "bloc 1 lu par docker compose (le dernier collé l'emporte sur les valeurs d'exemple)"
 fi
 

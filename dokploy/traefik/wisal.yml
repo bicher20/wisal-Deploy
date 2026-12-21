@@ -9,7 +9,8 @@
 # PRÉREQUIS de nommage (sinon « Bad Gateway ») :
 #   - Application Dokploy du site : App Name = wisal-front (port 3000)
 #   - Application Dokploy de l'admin : App Name = wisal-admin (port 3200)
-#   - Compose « wisal » : alias wisal-api (port 4000) et wisal-statique (8080 media, 8081 tuiles) déjà fixés
+#   - Compose « wisal » : alias wisal-api (port 4000), wisal-statique (8080 media, 8081 tuiles) et wisal-umami
+#     (3000, tableau de la mesure d'audience) déjà fixés
 #   - Aucun domaine saisi dans les onglets « Domains » de ces services : tout est ici.
 #
 # Domaine : wisal.ma écrit en clair (Traefik ne lit pas les variables d'environnement dans ce fichier).
@@ -23,7 +24,7 @@ http:
     # ---------------------------------------------------------------- HTTP → HTTPS (tous les noms)
     wisal-http:
       entryPoints: [web]
-      rule: "Host(`wisal.ma`) || Host(`www.wisal.ma`) || Host(`api.wisal.ma`) || Host(`admin.wisal.ma`) || Host(`media.wisal.ma`) || Host(`tiles.wisal.ma`)"
+      rule: "Host(`wisal.ma`) || Host(`www.wisal.ma`) || Host(`api.wisal.ma`) || Host(`admin.wisal.ma`) || Host(`media.wisal.ma`) || Host(`tiles.wisal.ma`) || Host(`stats.wisal.ma`)"
       middlewares: [wisal-vers-https]
       service: noop@internal
       # Priorité basse : le défi Let's Encrypt (/.well-known/acme-challenge/) de Traefik passe toujours avant
@@ -107,6 +108,27 @@ http:
       rule: "Host(`tiles.wisal.ma`)"
       middlewares: [wisal-securite]
       service: wisal-tuiles
+      tls:
+        certResolver: letsencrypt
+
+    # ---------------------------------------------------------------- Mesure d'audience (tableau Umami de l'équipe)
+    # stats.wisal.ma : DNS « Proxied » (nuage orange) + application Cloudflare Access (comme deploy.wisal.ma) ;
+    # wisal-panneau-cloudflare refuse tout accès qui ne vient pas de Cloudflare (Access non contournable par l'IP).
+    wisal-stats:
+      entryPoints: [websecure]
+      rule: "Host(`stats.wisal.ma`)"
+      middlewares: [wisal-panneau-cloudflare, wisal-securite, wisal-noindex, wisal-compression]
+      service: wisal-umami
+      tls:
+        certResolver: letsencrypt
+    # Collecte directe d'Umami fermée : le site envoie à l'API (POST https://api.wisal.ma/api/stats/collect), qui filtre
+    # (liste blanche, équipe, Do Not Track) avant de transmettre à Umami par le réseau interne. 403 pour tout visiteur.
+    wisal-stats-collecte:
+      entryPoints: [websecure]
+      rule: "Host(`stats.wisal.ma`) && (Path(`/api/send`) || Path(`/api/batch`) || PathPrefix(`/script`) || Path(`/api/record`))"
+      priority: 1000
+      middlewares: [wisal-securite, wisal-interdit]
+      service: wisal-umami
       tls:
         certResolver: letsencrypt
 
@@ -225,3 +247,7 @@ http:
       loadBalancer:
         servers:
           - url: "http://wisal-statique:8081"
+    wisal-umami:
+      loadBalancer:
+        servers:
+          - url: "http://wisal-umami:3000"

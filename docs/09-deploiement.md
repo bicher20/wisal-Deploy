@@ -102,6 +102,7 @@ Cloudflare → `wisal.ma` → **DNS** → **Records** → **Add record**, une li
 | A | `media` | IP_DU_SERVEUR | DNS only | — |
 | A | `tiles` | IP_DU_SERVEUR | DNS only | — |
 | A | `deploy` | IP_DU_SERVEUR | DNS only | **Proxied à l'étape 6** (Cloudflare Access) |
+| A | `stats` | IP_DU_SERVEUR | DNS only | **Proxied à l'étape 6** (Cloudflare Access : tableau de la mesure d'audience, § 22) |
 | CAA | `@` | Flags `0`, Tag « Only allow specific hostnames » (`issue`), CA `letsencrypt.org` | — | — |
 
 Ne pas toucher aux enregistrements **Resend** déjà en place (`resend._domainkey.mail`, `rsend.mail`, `send.mail`, `_dmarc`). Pas d'enregistrement **AAAA** (IPv6) pour l'instant. Les noms de la recette (`test`, `admin-test`, `api-test`, `media-test`) se créent plus tard (§ 18).
@@ -110,7 +111,7 @@ Ne pas toucher aux enregistrements **Resend** déjà en place (`resend._domainke
 ```bash
 bash scripts/wisal-doctor.sh --depuis-mon-poste https://wisal.ma --ip IP_DU_SERVEUR --seulement dns,mail
 ```
-Attendu : ✔ partout, **sauf** « deploy.wisal.ma n'est pas Proxied » (normal jusqu'à l'étape 6).
+Attendu : ✔ partout, **sauf** « deploy.wisal.ma n'est pas Proxied » et « stats.wisal.ma n'est pas Proxied » (normal jusqu'à l'étape 6).
 
 ### Étape 5 — Préparer et sécuriser le serveur
 
@@ -454,6 +455,15 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `CMI_GATEWAY_URL` | passerelle CMI | test : `https://testpayment.cmi.co.ma/fim/est3Dgate` ; production : URL fournie par le CMI (allmedicaldental.ma utilise `https://attijari-payment.cmi.co.ma/fim/est3Dgate`, banque Attijariwafa) | (test) |
 | `CMI_TEST_MODE` | mode test | `true` jusqu'à la validation par le CMI | `true` |
 | `CMI_CALLBACK_RESPONSE` | réponse au rappel du CMI | `POSTAUTH` ou `APPROVED` selon le contrat | `POSTAUTH` |
+| `UMAMI_DB_PASSWORD` | mot de passe du rôle PostgreSQL `umami` (base dédiée `umami` de la mesure d'audience, aucun accès aux autres bases) | `scripts/generer-secrets.sh` | `5e0c…` (64 car.) |
+| `UMAMI_APP_SECRET` | secret d'Umami (signature de ses sessions et du sel des visites) | `scripts/generer-secrets.sh` | `a2f7…` |
+| `UMAMI_ADMIN_PASSWORD` | mot de passe du compte `admin` d'Umami (posé automatiquement par le service `umami-admin`) ; l'API s'en sert pour lire les chiffres de l'écran Statistiques ; connexion de l'équipe à `https://stats.wisal.ma` | `scripts/generer-secrets.sh` | `6b19…` |
+| `UMAMI_IMAGE` | image d'Umami **épinglée par empreinte** | `bash scripts/epingler-umami.sh` sur le serveur (§ 22) | `ghcr.io/umami-software/umami:3.5.1@sha256:…` |
+| `UMAMI_API_KEY` | facultatif : clé d'API Umami à la place du compte `admin` pour la lecture | Umami → Réglages → Clés d'API | vide |
+| `UMAMI_WEBSITE_ID` | facultatif : identifiant du site dans Umami (vide = trouvé ou créé par domaine) | Umami → Sites → wisal.ma | vide |
+| `UMAMI_DASHBOARD_URL` | facultatif : lien « Tableau Umami » de l'admin | défaut `https://stats.<domaine>` | (absente) |
+| `UMAMI_SALT_ROTATION` | facultatif : renouvellement du sel des identifiants de visite (`month` par défaut ; `day` = plus discret, visiteurs uniques moins précis) | décision juridique | (absente) |
+| `GOOGLE_SEARCH_CONSOLE_CREDENTIALS` | clé JSON du compte de service Google Search Console (onglet Référencement, lecture seule) ; vide = onglet « non connecté » | § 22.3 ; coller le JSON (une ligne) ou son encodage base64, **jamais dans le dépôt ni un chat** | vide |
 | `BACKUP_RESTIC_PASSWORD` | mot de passe du dépôt de sauvegardes (chiffrement) | généré par Marouane (section 13.1), **2 copies hors ligne** ; 24 caractères au moins | `FACTICE_…` (refusé) |
 | `BACKUP_TIME_UTC` | heure de la sauvegarde (UTC) | | `03:30` |
 | `BACKUP_KEEP_DAILY` / `BACKUP_KEEP_WEEKLY` / `BACKUP_KEEP_MONTHLY` | rotation GFS : sauvegardes quotidiennes, hebdomadaires, mensuelles gardées | | `7` / `4` / `6` |
@@ -757,6 +767,8 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 8. Mesures réelles de mémoire (`docker stats`) pour ajuster les limites.
 9. La construction de l'API depuis le dépôt privé (`context: https://github.com/bicher20/wisal-backend.git#production` + secret `GIT_AUTH_TOKEN`) réussit dans Dokploy (onglet *Deployments* du Compose : la ligne `load git source` doit aboutir). En cas de refus d'authentification : vérifier `WISAL_GITHUB_TOKEN` (expiré ? accès à `wisal-backend` ? *Contents : Read-only*), puis la version de Docker du serveur (BuildKit ≥ 0.13). Contournement provisoire : dans Dokploy, faire pointer le Compose sur un fichier où `build.context` est un dossier cloné sur le serveur (`/opt/wisal/wisal-backend`, mis sur la branche `production`), à signaler à l'équipe.
 
+10. Mesure d'audience : les services `umami-init` (base `umami`) puis `umami-admin` (mot de passe administrateur) se terminent en « exited (0) » ; `umami` est « healthy » ; `https://stats.wisal.ma` demande la connexion Cloudflare Access ; `https://stats.wisal.ma/api/send` répond 403 ou la page Access ; l'écran Statistiques de l'admin affiche des chiffres après une visite du site (non testé ici : image Umami non téléchargeable dans l'environnement de développement).
+
 ## 17. Recette (cocher avant la mise en ligne)
 
 - [ ] VPS 2000 G12.5 Nuremberg, Ubuntu 24.04, clé SSH ; pare-feu SCP 22/80/443 ; instantané initial
@@ -879,7 +891,7 @@ Codes de sortie : 0 = **WISAL PRÊT**, 1 = points à corriger, 2 = mauvaise util
 
 ## 21. Générer les secrets (macOS, Linux, Windows)
 
-`scripts/generer-secrets.sh` (macOS, Linux, Git Bash sous Windows) écrit `wisal-secrets-AAAA-MM-JJ.env` (droits 600) : 7 secrets de 64 caractères hexadécimaux (256 bits) — `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `OPENFGA_PRESHARED_KEY`, `JWT_SECRET`, `TOKEN_PEPPER`, `API_INTERNAL_TOKEN`, `REVALIDATE_TOKEN` — et `BACKUP_RESTIC_PASSWORD` (48 lettres et chiffres), en deux blocs prêts à coller (Compose, puis site). Aucun accès réseau ; jamais d'écrasement ; `--recette` pour la recette ; `--dossier CHEMIN` pour choisir le dossier. Les clés tierces (Resend, Google, CMI) ne se génèrent pas : le fichier dit où les obtenir. Tests : `bash tests/tester-secrets.sh` → `SECRETS_TEST_OK`.
+`scripts/generer-secrets.sh` (macOS, Linux, Git Bash sous Windows) écrit `wisal-secrets-AAAA-MM-JJ.env` (droits 600) : 10 secrets de 64 caractères hexadécimaux (256 bits) — `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `OPENFGA_PRESHARED_KEY`, `JWT_SECRET`, `TOKEN_PEPPER`, `API_INTERNAL_TOKEN`, `REVALIDATE_TOKEN`, `UMAMI_DB_PASSWORD`, `UMAMI_APP_SECRET`, `UMAMI_ADMIN_PASSWORD` — et `BACKUP_RESTIC_PASSWORD` (48 lettres et chiffres), en deux blocs prêts à coller (Compose, puis site). Aucun accès réseau ; jamais d'écrasement ; `--recette` pour la recette ; `--dossier CHEMIN` pour choisir le dossier. Les clés tierces (Resend, Google, CMI) ne se génèrent pas : le fichier dit où les obtenir. Tests : `bash tests/tester-secrets.sh` → `SECRETS_TEST_OK`.
 
 **Windows sans Git Bash** — PowerShell (Windows PowerShell 5.1 ou PowerShell 7), coller ce bloc entier :
 ```powershell
@@ -910,6 +922,57 @@ icacls $f /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
 Write-Host "Secrets générés dans $f (accessible à vous seul). Faites 2 copies hors ligne."
 ```
 Même contenu que le script bash (générateur cryptographique du système, mot de passe sans biais par rejet des octets ≥ 248), droits limités à votre compte par `icacls`. Pour la recette, remplacer `wisal-secrets` par `wisal-recette-secrets`, « wisal » par « wisal-recette » et « wisal-front » par « wisal-front-test ».
+
+## 22. Mesure d'audience (Umami) et Google Search Console
+
+Décision et plan de marquage : `wisal-backend/docs/rubriques/statistiques.md`. Umami 3 (licence MIT), **sans cookie**,
+dans le Compose (services `umami-init`, `umami`, `umami-admin`), base dédiée `umami` dans le PostgreSQL de Wisal
+(rôle `umami` sans aucun droit sur `wisal` ni `openfga`), sauvegardée chaque nuit avec les autres bases
+(`SAUVEGARDE_BASES`). Environ 300 Mo de mémoire (limite 512 Mo).
+
+- **Collecte** : le site envoie à l'API (`https://api.wisal.ma/api/stats/collect`), qui filtre puis transmet à Umami
+  par le réseau interne. Le `/api/send` d'Umami est **refusé depuis Internet** (routeur `wisal-stats-collecte` → 403).
+- **Tableau natif** : `https://stats.wisal.ma` (équipe), derrière **Cloudflare Access** comme le panneau Dokploy.
+- **Écran Statistiques** de l'admin : chiffres lus par l'API avec le compte `admin` d'Umami (`UMAMI_ADMIN_PASSWORD`).
+
+### 22.1 Mise en service (une fois)
+
+1. DNS : `stats` (A, IP du serveur) en « DNS only », puis **Proxied** après l'obtention du certificat (étape 6).
+2. Cloudflare Zero Trust → Access → Applications → Add → Self-hosted : domaine `stats.wisal.ma`, politique *Allow*
+   limitée aux adresses de l'équipe ; seconde application *Bypass* « Everyone » pour le chemin
+   `.well-known/acme-challenge/` (renouvellement du certificat). Recette : idem pour `stats-test.wisal.ma`.
+3. Secrets : `UMAMI_DB_PASSWORD`, `UMAMI_APP_SECRET`, `UMAMI_ADMIN_PASSWORD` (bloc 1 de `scripts/generer-secrets.sh`).
+4. Image épinglée : sur le serveur, `bash scripts/epingler-umami.sh` (télécharge `ghcr.io/umami-software/umami:3.5.1`
+   et affiche la ligne `UMAMI_IMAGE=…@sha256:…`) → la coller dans Dokploy → Environment → Deploy.
+5. Fichier Traefik `wisal.yml` recopié (routeurs `wisal-stats` et `wisal-stats-collecte`).
+6. Vérifier : `bash scripts/wisal-doctor.sh --seulement stats,services,env` (✔ « Umami répond », « Collecte directe
+   d'Umami fermée », « Mesure d'audience configurée »). Connexion à `https://stats.wisal.ma` : utilisateur `admin`,
+   mot de passe `UMAMI_ADMIN_PASSWORD` (activer la double authentification d'Umami : Profil → 2FA).
+
+Ne pas changer le mot de passe `admin` dans Umami (l'API ne pourrait plus lire les chiffres) : pour des accès
+nominatifs, créer des utilisateurs « Lecture seule » dans Umami (Réglages → Utilisateurs). Pour la lecture par
+clé plutôt que par mot de passe : Umami → Réglages → Clés d'API → `UMAMI_API_KEY`.
+
+### 22.2 Mise à jour d'Umami
+
+Changer la version dans `scripts/epingler-umami.sh` (variable `UMAMI_VERSION`) après lecture des notes de version,
+relancer le script sur le serveur, coller la nouvelle ligne `UMAMI_IMAGE`, Deploy (Umami applique ses migrations au
+démarrage ; instantané netcup avant, comme pour toute mise à jour).
+
+### 22.3 Google Search Console (onglet Référencement)
+
+1. search.google.com/search-console → Ajouter une propriété **Domaine** `wisal.ma` ; enregistrement TXT dans Cloudflare.
+2. Sitemaps → `https://wisal.ma/sitemap.xml`.
+3. console.cloud.google.com (projet Wisal) → activer **Google Search Console API** → Comptes de service → Créer
+   (`wisal-statistiques`, aucun rôle) → Clés → Ajouter une clé → JSON.
+4. Search Console → Paramètres → Utilisateurs et autorisations → Ajouter l'adresse `client_email` du JSON, **Restreint**.
+5. Dokploy → Compose `wisal` → Environment : `GOOGLE_SEARCH_CONSOLE_CREDENTIALS=<contenu du JSON sur une ligne>` → Deploy.
+   Supprimer le fichier téléchargé. L'admin (Statistiques → Référencement) affiche les données sous 2 à 3 jours.
+
+### 22.4 Restaurer la base de la mesure d'audience
+
+Comme les autres bases (§ 13.4) : `umami.dump` est dans chaque photographie restic. `pg_restore --clean --if-exists
+-d umami umami.dump` (service postgres, utilisateur `wisal`), puis redémarrer le service `umami`.
 
 ## Annexe A — Ancienne voie Docker Compose + Caddy (secours, non utilisée en production)
 
