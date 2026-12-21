@@ -77,10 +77,13 @@ jobs:
           python3 tests/verifier-env-api.py --applis .applis
           python3 tests/verifier-env-api.py --applis .applis --controle-negatif
       - name: Scripts shell (shellcheck)
-        run: shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh tests/*.sh maps/*.sh secours-caddy/*.sh
+        run: shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh dokploy/umami/*.sh tests/*.sh maps/*.sh secours-caddy/*.sh
       - name: Kit de déploiement (wisal-doctor, secrets, runner, versions)
         run: |
           bash tests/tester-doctor.sh
           bash tests/tester-secrets.sh
           WISAL_APPLIS=.applis bash tests/tester-runner.sh
           bash tests/tester-versions.sh
+      # Préparation de la mesure d'audience (base umami sur un vrai PostgreSQL si disponible, mot de passe admin Umami)
+      - name: Mesure d'audience (dokploy/umami)
+        run: bash tests/tester-umami.sh

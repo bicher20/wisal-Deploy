@@ -100,6 +100,21 @@ x-backend-env: &backend-env
   GOOGLE_GEOCODING_ENABLED: ${GOOGLE_GEOCODING_ENABLED:-false}
   # Carte de secours hébergée (servie par le service « statique » sur tiles.<domaine>) ; vide = pas de carte de secours
   TILES_PUBLIC_URL: ${TILES_PUBLIC_URL:-}
+  # Mesure d'audience sans cookie (Umami, service « umami » ci-dessous ; wisal-backend/docs/rubriques/statistiques.md) :
+  # le site envoie à l'API, qui filtre (liste blanche, équipe, Do Not Track) puis transmet à Umami par le réseau interne.
+  UMAMI_URL: http://umami:3000
+  # Lecture des chiffres pour l'écran Statistiques : compte administrateur d'Umami (mot de passe fixé par umami-init),
+  # ou une clé d'API créée dans Umami (Réglages → Clés d'API) si vous préférez (UMAMI_API_KEY prioritaire).
+  UMAMI_USERNAME: admin
+  UMAMI_PASSWORD: ${UMAMI_ADMIN_PASSWORD:?UMAMI_ADMIN_PASSWORD manquant (scripts/generer-secrets.sh)}
+  UMAMI_API_KEY: ${UMAMI_API_KEY:-}
+  # Vide : le site Umami est retrouvé (ou créé) automatiquement par domaine
+  UMAMI_WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
+  UMAMI_DASHBOARD_URL: ${UMAMI_DASHBOARD_URL:-https://stats.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
+  # Purge nocturne selon la durée de conservation réglée dans l'admin (25 mois par défaut) — base « umami » seulement
+  UMAMI_DATABASE_URL: postgres://umami:${UMAMI_DB_PASSWORD:?UMAMI_DB_PASSWORD manquant (scripts/generer-secrets.sh)}@postgres:5432/umami
+  # Google Search Console (onglet Référencement) : clé JSON du compte de service, collée telle quelle (ou en base64)
+  GOOGLE_SEARCH_CONSOLE_CREDENTIALS: ${GOOGLE_SEARCH_CONSOLE_CREDENTIALS:-}
 
 services:
   # ---------------------------------------------------------------- Données (réseau interne uniquement)
@@ -376,8 +391,79 @@ services:
           memory: ${PHOTON_MEMORY_LIMIT:-2G}
     logging: *logging
 
+  # ---------------------------------------------------------------- Mesure d'audience (Umami 3, licence MIT)
+  # Base dédiée « umami » et rôle « umami » (sans aucun droit sur les bases wisal et openfga), créés ou mis à jour
+  # à chaque déploiement (idempotent), puis mot de passe de l'administrateur d'Umami remplacé par UMAMI_ADMIN_PASSWORD.
+  umami-init:
+    <<: *sans-capacites
+    # Petite image (PostgreSQL client + scripts du dépôt copiés : rien n'est monté) : dokploy/umami/
+    build: ./umami
+    image: wisal-umami-init:dokploy${WISAL_SUFFIXE:-}
+    user: "70:70"
+    restart: "no"
+    networks: [backend]
+    environment:
+      PGHOST: postgres
+      PGUSER: wisal
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}
+      UMAMI_DB_PASSWORD: ${UMAMI_DB_PASSWORD:?UMAMI_DB_PASSWORD manquant (scripts/generer-secrets.sh)}
+    command: ["wisal-umami-base"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    logging: *logging
+
+  # Tableau de bord natif sur stats.<domaine> (équipe, derrière Cloudflare Access : traefik/wisal.yml) ; la collecte
+  # passe par l'API (le /api/send d'Umami est refusé depuis Internet). Aucun cookie déposé chez les visiteurs.
+  umami:
+    <<: *sans-capacites
+    # Version épinglée PAR EMPREINTE en production : UMAMI_IMAGE=ghcr.io/umami-software/umami:3.5.1@sha256:…
+    # (scripts/epingler-umami.sh l'obtient sur le serveur ; wisal-doctor avertit tant qu'elle ne l'est pas)
+    image: ${UMAMI_IMAGE:-ghcr.io/umami-software/umami:3.5.1}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD:?UMAMI_DB_PASSWORD manquant (scripts/generer-secrets.sh)}@postgres:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET:?UMAMI_APP_SECRET manquant (scripts/generer-secrets.sh)}
+      # Identifiant de visite haché avec un sel renouvelé chaque mois (« day » : chaque jour, plus discret, moins précis)
+      SALT_ROTATION: ${UMAMI_SALT_ROTATION:-month}
+      DISABLE_TELEMETRY: "1"
+      DISABLE_UPDATES: "1"
+      REMOVE_TRAILING_SLASH: "1"
+    networks:
+      backend: {}
+      dokploy-network:
+        aliases:
+          - "wisal-umami${WISAL_SUFFIXE:-}"
+    expose: ["3000"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/heartbeat >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+    depends_on:
+      umami-init: { condition: service_completed_successfully }
+    deploy:
+      resources:
+        limits: { memory: 512M }
+    logging: *logging
+
+  # Mot de passe de l'administrateur d'Umami (« admin ») : remplacé à la première installation par UMAMI_ADMIN_PASSWORD
+  umami-admin:
+    <<: *sans-capacites
+    image: wisal-umami-init:dokploy${WISAL_SUFFIXE:-}
+    user: "70:70"
+    restart: "no"
+    networks: [backend]
+    environment:
+      UMAMI_URL: http://umami:3000
+      UMAMI_ADMIN_PASSWORD: ${UMAMI_ADMIN_PASSWORD:?UMAMI_ADMIN_PASSWORD manquant (scripts/generer-secrets.sh)}
+    command: ["wisal-umami-admin"]
+    depends_on:
+      umami: { condition: service_healthy }
+    logging: *logging
+
   # ---------------------------------------------------------------- Sauvegardes
-  # Chaque nuit (BACKUP_TIME_UTC) : sauvegarde INCRÉMENTALE et DÉDUPLIQUÉE (restic) des bases wisal + openfga
+  # Chaque nuit (BACKUP_TIME_UTC) : sauvegarde INCRÉMENTALE et DÉDUPLIQUÉE (restic) des bases wisal + openfga + umami
   # (pg_dump) et des fichiers (stockage, sans vignettes ni quarantaine), chiffrée (mot de passe BACKUP_RESTIC_PASSWORD,
   # copie hors ligne chez Marouane), vers netcup Storage Space (NFS) et/ou un S3 compatible ; rotation GFS
   # BACKUP_KEEP_DAILY/WEEKLY/MONTHLY ; vérification d'intégrité + restauration test chaque BACKUP_CHECK_WEEKDAY.
@@ -395,6 +481,8 @@ services:
       PGHOST: postgres
       PGUSER: wisal
       PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}
+      # Bases vidées chaque nuit (la mesure d'audience « umami » comprise)
+      SAUVEGARDE_BASES: "wisal openfga umami"
       # Mot de passe du dépôt restic (24 caractères au moins) : sans lui, les sauvegardes sont illisibles
       BACKUP_RESTIC_PASSWORD: ${BACKUP_RESTIC_PASSWORD:?BACKUP_RESTIC_PASSWORD manquant (docs/09-deploiement.md 13.1)}
       BACKUP_TIME_UTC: ${BACKUP_TIME_UTC:-03:30}
@@ -439,6 +527,8 @@ services:
       postgres: { condition: service_healthy }
       # L'API crée d'abord le volume « storage » avec le bon propriétaire (uid 1000)
       api: { condition: service_healthy }
+      # La base « umami » existe avant la première sauvegarde
+      umami-init: { condition: service_completed_successfully }
     deploy:
       resources:
         limits: { memory: 512M }
@@ -448,8 +538,8 @@ services:
 # - backend : interne (pas d'accès Internet, pas de Traefik) pour PostgreSQL, Redis, OpenFGA ; API, worker et
 #   sauvegarde seulement ;
 # - default : accès Internet sortant (ClamAV, Photon, Resend, Google, CMI, stockage externe) ;
-# - dokploy-network : réseau de Dokploy où vit Traefik ; seuls api (alias wisal-api), worker et statique
-#   (alias wisal-statique) y sont branchés. Les bases n'y sont jamais.
+# - dokploy-network : réseau de Dokploy où vit Traefik ; seuls api (alias wisal-api), worker, statique
+#   (alias wisal-statique) et umami (alias wisal-umami, tableau stats.<domaine>) y sont branchés. Les bases n'y sont jamais.
 networks:
   default:
   backend:
