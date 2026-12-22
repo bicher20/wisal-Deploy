@@ -35,6 +35,10 @@
 		header Origin https://{$WISAL_DOMAIN}
 		header Origin https://www.{$WISAL_DOMAIN}
 		header Origin https://admin.{$WISAL_DOMAIN}
+		# Recette (dokploy/recette/env.exemple : WISAL_DOMAIN=wisal.ma, site test.wisal.ma, admin admin-test.wisal.ma) :
+		# sans ces origines, toute vidéo sous-titrée (lecteur en crossorigin) est bloquée en recette.
+		header Origin https://test.{$WISAL_DOMAIN}
+		header Origin https://admin-test.{$WISAL_DOMAIN}
 		header Origin http://localhost:3000
 	}
 	header @cors_video Access-Control-Allow-Origin {http.request.header.Origin}

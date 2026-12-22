@@ -464,6 +464,11 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `UMAMI_DASHBOARD_URL` | facultatif : lien « Tableau Umami » de l'admin | défaut `https://stats.<domaine>` | (absente) |
 | `UMAMI_SALT_ROTATION` | facultatif : renouvellement du sel des identifiants de visite (`month` par défaut ; `day` = plus discret, visiteurs uniques moins précis) | décision juridique | (absente) |
 | `GOOGLE_SEARCH_CONSOLE_CREDENTIALS` | clé JSON du compte de service Google Search Console (onglet Référencement, lecture seule) ; vide = onglet « non connecté » | § 22.3 ; coller le JSON (une ligne) ou son encodage base64, **jamais dans le dépôt ni un chat** | vide |
+| `VISUELS_FOURNISSEUR` | studio visuel de l'admin : `sdcpp` (serveur stable-diffusion.cpp séparé), `openai` (API d'images, payante) ou `factice` (aplats de test, **jamais en production**) ; aucun service de génération dans ce compose | défaut sûr `sdcpp` sans `SDCPP_URL` : studio « indisponible » | (absente) |
+| `VISUELS_FACTICE_AUTORISE` | `true` autorise `factice` malgré `NODE_ENV=production` (recette, essais seulement ; API ≥ PR backend #61) | | `false` |
+| `VISUELS_DELAI_MS` | délai maximal d'un appel au fournisseur (ms), 2 essais | sur CPU, stable-diffusion.cpp peut dépasser 120 s par image : mesurer avant de choisir | `120000` |
+| `SDCPP_URL` / `SDCPP_API_KEY` / `SDCPP_MODELE` | serveur stable-diffusion.cpp (réseau interne, jamais public), sa clé (en-tête `Authorization: Bearer`, option `--api-key` de `sd-server`) et le nom du modèle consigné avec chaque image | serveur à installer hors de ce compose | vides |
+| `OPENAI_API_KEY` / `VISUELS_OPENAI_MODELE` | API d'images OpenAI (côté serveur seulement) et modèle ; le coût par image doit être saisi dans l'admin (réglage `visuels.budget`), sinon toute génération est refusée | compte OpenAI, **jamais dans le dépôt ni un chat** | vides |
 | `BACKUP_RESTIC_PASSWORD` | mot de passe du dépôt de sauvegardes (chiffrement) | généré par Marouane (section 13.1), **2 copies hors ligne** ; 24 caractères au moins | `FACTICE_…` (refusé) |
 | `BACKUP_TIME_UTC` | heure de la sauvegarde (UTC) | | `03:30` |
 | `BACKUP_KEEP_DAILY` / `BACKUP_KEEP_WEEKLY` / `BACKUP_KEEP_MONTHLY` | rotation GFS : sauvegardes quotidiennes, hebdomadaires, mensuelles gardées | | `7` / `4` / `6` |
