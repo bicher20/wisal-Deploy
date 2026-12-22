@@ -1,0 +1,83 @@
+#!/bin/bash
+# shellcheck disable=SC2015  # assertions « A && ok || ko » voulues : ko arrête le script
+# Test du service « supervision » (Gatus, dokploy/supervision/) avec un vrai démon Docker (CI) :
+#   - construction de l'image (versions épinglées par digest) ;
+#   - démarrage avec le durcissement du compose : lecture seule, cap_drop ALL, no-new-privileges, utilisateur 65534 ;
+#   - sonde de santé du compose (busybox wget /health), 5 sondes chargées, variables ${…} remplacées ;
+#   - historique SQLite écrit sur le volume ;
+#   - alertes e-mail actives avec un destinataire, ignorées sans destinataire (contrôle négatif).
+# Les adresses sondées sont en .invalid : aucune requête ne sort, aucun e-mail n'est envoyé (seuil de 3 échecs à
+# 1 minute d'intervalle jamais atteint pendant le test).
+# Usage : bash tests/tester-supervision.sh   → SUPERVISION_TEST_OK
+set -euo pipefail
+ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUFFIXE="$$"
+IMAGE="wisal-supervision:test-$SUFFIXE"
+VOL="wisal-supervision-test-$SUFFIXE"
+C1="wisal-supervision-test-$SUFFIXE-a"
+C2="wisal-supervision-test-$SUFFIXE-b"
+ok() { printf '  ok  %s\n' "$*"; }
+ko() { printf '  KO  %s\n' "$1" >&2; [ -n "${2:-}" ] && journal; exit 1; }  # 2e argument : afficher les journaux
+journal() { for c in "$C1" "$C2"; do docker logs "$c" 2>&1 | tail -n 20 >&2 || true; done; }
+nettoyer() {
+  docker rm -f "$C1" "$C2" >/dev/null 2>&1 || true
+  docker volume rm -f "$VOL" >/dev/null 2>&1 || true
+  docker image rm -f "$IMAGE" >/dev/null 2>&1 || true
+}
+trap nettoyer EXIT
+
+command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || { echo "démon Docker indisponible : test à lancer en CI" >&2; exit 1; }
+
+echo "Image"
+docker build -q -t "$IMAGE" "$ICI/../dokploy/supervision" >/dev/null && ok "image construite (Gatus et busybox épinglés par digest)" || ko "construction de l'image"
+grep -qE '^FROM twinproduction/gatus:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$' "$ICI/../dokploy/supervision/Dockerfile" && ok "Gatus : version et digest épinglés" || ko "Gatus non épinglé"
+
+# Même durcissement que le service « supervision » de dokploy/docker-compose.yml
+lancer() { # $1 conteneur, $2 destinataire des alertes (vide = aucune alerte)
+  docker run -d --name "$1" --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 65534:65534 \
+    --tmpfs /tmp:size=16m,uid=65534,gid=65534 --memory 128m \
+    -e SUPERVISION_URL_SITE=https://site.wisal.invalid -e SUPERVISION_URL_ADMIN=https://admin.wisal.invalid \
+    -e SUPERVISION_URL_API=https://api.wisal.invalid -e SUPERVISION_URL_MEDIA=https://media.wisal.invalid \
+    -e "SUPERVISION_ALERT_EMAIL=$2" -e "SUPERVISION_EMAIL_FROM=Wisal <noreply@mail.wisal.ma>" \
+    -e RESEND_API_KEY=re_FACTICE_test -e GATUS_LOG_LEVEL=INFO \
+    -v "$VOL:/data" "$IMAGE" >/dev/null
+}
+sante() { docker exec "$1" /usr/local/bin/busybox wget -q -O /dev/null http://127.0.0.1:8080/health; }
+attendre() { # $1 conteneur : santé puis au moins un résultat par sonde
+  local _
+  for _ in $(seq 1 90); do
+    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 5 ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+statuts() { docker exec "$1" /usr/local/bin/busybox wget -q -O - http://127.0.0.1:8080/api/v1/endpoints/statuses; }
+
+echo "Démarrage durci, alertes actives"
+lancer "$C1" "alertes@exemple.ma"
+attendre "$C1" && ok "en bonne santé (/health) et 5 sondes exécutées" || ko "démarrage" x
+J="$(statuts "$C1")"
+noms="$(python3 -c 'import json,sys; print(" ".join(sorted(e["group"] + "/" + e["name"] for e in json.load(sys.stdin))))' <<<"$J")"
+[ "$noms" = "interne/api-interne public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
+for h in site.wisal.invalid admin.wisal.invalid api.wisal.invalid media.wisal.invalid "api:4000"; do
+  grep -q "$h" <<<"$J" && ok "variable remplacée : $h sondé" || ko "adresse $h absente des résultats" x
+done
+grep -q '[$][{]' <<<"$J" && ko "variable \${…} non remplacée" x || ok "aucune variable \${…} restée telle quelle"
+docker logs "$C1" 2>&1 | grep -q 'configuredProviders=\[email\]' && ok "alerte e-mail configurée (SMTP Resend)" || ko "fournisseur e-mail non configuré" x
+[ "$(docker exec "$C1" /usr/local/bin/busybox id -u)" = 65534 ] && ok "utilisateur non root (65534)" || ko "utilisateur"
+docker exec "$C1" /usr/local/bin/busybox touch /essai 2>/dev/null && ko "système de fichiers inscriptible" || ok "système de fichiers en lecture seule"
+[ "$(docker exec "$C1" /usr/local/bin/busybox grep -c '^CapEff:[[:space:]]*0*$' /proc/1/status)" = 1 ] && ok "aucune capacité Linux" || ko "capacités présentes"
+docker exec "$C1" /usr/local/bin/busybox test -s /data/gatus.db && ok "historique SQLite écrit sur le volume (/data/gatus.db)" || ko "base SQLite absente" x
+printf '  info  mémoire au repos : %s\n' "$(docker stats --no-stream --format '{{.MemUsage}}' "$C1")"
+docker rm -f "$C1" >/dev/null
+
+echo "Contrôle négatif : sans destinataire, aucune alerte"
+lancer "$C2" ""
+attendre "$C2" && ok "redémarre sur le même volume" || ko "redémarrage" x
+DEBUT="$(docker inspect -f '{{.State.StartedAt}}' "$C2")"
+statuts "$C2" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(r["timestamp"][:19] < sys.argv[1][:19] for e in d for r in e.get("results", [])) else 1)' "$DEBUT" \
+  && ok "historique conservé (résultats antérieurs au redémarrage relus dans SQLite)" || ko "historique perdu au redémarrage" x
+docker logs "$C2" 2>&1 | grep -q 'Ignoring provider=email' && ok "fournisseur e-mail ignoré sans SUPERVISION_ALERT_EMAIL" || ko "alerte e-mail active sans destinataire" x
+echo SUPERVISION_TEST_OK

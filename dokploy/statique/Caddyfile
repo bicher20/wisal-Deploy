@@ -35,6 +35,14 @@
 	respond @caches 404
 	@autres not method GET HEAD
 	respond @autres 405
+	# Sonde publique de la supervision (dokploy/supervision/config.yaml) : prouve la chaîne Traefik → Caddy sans
+	# dépendre d'un fichier stocké. Réponse fixe, aucune donnée. GET/HEAD seulement (méthode dans le matcher : les
+	# « respond » à matcher nommé gardent leur ordre, un matcher de chemin seul passerait avant le refus 405).
+	@sante {
+		method GET HEAD
+		path /sante
+	}
+	respond @sante "ok" 200
 	file_server
 }
 

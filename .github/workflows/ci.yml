@@ -2,7 +2,8 @@ name: CI
 
 # Contrôles du dépôt de déploiement : compose et routage Traefik (simulé), cohérence avec le contrat d'environnement
 # de l'API à la version déployée, scripts du kit (doctor, secrets, runner, versions), shellcheck.
-# Économie de minutes : déclencheurs PR + main seulement, exécution dépassée annulée, aucun job d'image.
+# Économie de minutes : déclencheurs PR + main seulement, exécution dépassée annulée, aucune image applicative
+# construite (seule la petite image de supervision l'est, pour la tester avec son durcissement).
 on:
   push:
     branches: [main]
@@ -80,3 +81,6 @@ jobs:
           bash tests/tester-secrets.sh
           WISAL_APPLIS=.applis bash tests/tester-runner.sh
           bash tests/tester-versions.sh
+      # Seule image construite en CI : petite (Gatus + busybox, ~55 Mo, versions épinglées par digest), moins d'une minute
+      - name: "Supervision (Gatus : image, durcissement, sondes, alertes)"
+        run: bash tests/tester-supervision.sh

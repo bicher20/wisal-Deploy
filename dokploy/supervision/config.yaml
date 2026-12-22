@@ -1,0 +1,107 @@
+# Supervision de Wisal (Gatus v5.38.0) — copiée dans l'image par dokploy/supervision/Dockerfile.
+# Guide : docs/09-deploiement.md § 14.
+#
+# Les références ${…} sont remplacées par Gatus au démarrage, à partir de l'environnement du conteneur fixé par
+# dokploy/docker-compose.yml (service « supervision ») : aucun identifiant n'est écrit ici. Un « $ » littéral
+# s'écrirait « $$ ». Adresses publiques : celles de l'instance (production ou recette), déduites de WISAL_DOMAIN
+# ou fixées une à une (WEB_URL, ADMIN_URL, API_PUBLIC_URL, MEDIA_PUBLIC_URL).
+#
+# Seuils communs :
+#   - code HTTP 200 (redirections suivies : admin.<domaine> → page de connexion) ;
+#   - temps de réponse : 3 s pour les pages (rendu serveur), 1,5 s pour l'API et les médias ;
+#   - certificat valable encore plus de 10 jours (240 h) : Traefik renouvelle 30 jours avant l'échéance pour un
+#     certificat de 90 jours ; passer sous 10 jours veut dire que le renouvellement échoue depuis près de 3 semaines.
+# Alerte : après 3 échecs consécutifs (3 minutes), message de fin d'incident après 2 succès.
+
+# Historique conservé dans SQLite sur le volume nommé « supervision » (survit aux redéploiements) : 100 derniers
+# résultats et 50 derniers événements par sonde, disponibilité affichée sur 24 h, 7 et 30 jours. Quelques Mo.
+# (Stockage en mémoire écarté : historique et taux de disponibilité perdus à chaque redéploiement du Compose.)
+storage:
+  type: sqlite
+  path: /data/gatus.db
+
+web:
+  port: 8080
+
+ui:
+  title: "Supervision Wisal"
+  header: "Supervision Wisal"
+  description: "Disponibilité du site, de l'API, de l'admin et des médias"
+
+alerting:
+  # SMTP de Resend (même compte et même clé que l'API) : utilisateur « resend », mot de passe = clé d'API,
+  # port 465 (TLS implicite). Si SUPERVISION_ALERT_EMAIL est vide, Gatus ignore ce fournisseur (journal :
+  # « Ignoring provider=email ») : les sondes tournent, sans e-mail.
+  email:
+    from: "${SUPERVISION_EMAIL_FROM}"
+    username: "resend"
+    password: "${RESEND_API_KEY}"
+    host: "smtp.resend.com"
+    port: 465
+    to: "${SUPERVISION_ALERT_EMAIL}"
+    default-alert:
+      enabled: true
+      failure-threshold: 3
+      success-threshold: 2
+      send-on-resolved: true
+      description: "Wisal ne répond plus correctement (supervision du serveur). Voir docs/09-deploiement.md § 14."
+
+endpoints:
+  # ------------------------------------------------------------------ Adresses publiques (HTTPS, par Traefik)
+  - name: site
+    group: public
+    url: "${SUPERVISION_URL_SITE}"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[RESPONSE_TIME] < 3000"
+      - "[CERTIFICATE_EXPIRATION] > 240h"
+    alerts:
+      - type: email
+
+  - name: api
+    group: public
+    url: "${SUPERVISION_URL_API}/health/live"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[RESPONSE_TIME] < 1500"
+      - "[CERTIFICATE_EXPIRATION] > 240h"
+    alerts:
+      - type: email
+
+  - name: admin
+    group: public
+    url: "${SUPERVISION_URL_ADMIN}"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[RESPONSE_TIME] < 3000"
+      - "[CERTIFICATE_EXPIRATION] > 240h"
+    alerts:
+      - type: email
+
+  # Route /sante du serveur statique (dokploy/statique/Caddyfile) : vérifie toute la chaîne Traefik → Caddy
+  - name: media
+    group: public
+    url: "${SUPERVISION_URL_MEDIA}/sante"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY] == ok"
+      - "[RESPONSE_TIME] < 1500"
+      - "[CERTIFICATE_EXPIRATION] > 240h"
+    alerts:
+      - type: email
+
+  # ------------------------------------------------------------------ Réseau interne du Compose (sans Traefik)
+  # Distingue une panne de l'API d'une panne de Traefik, du DNS ou du certificat.
+  - name: api-interne
+    group: interne
+    url: "http://api:4000/health/live"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[RESPONSE_TIME] < 1000"
+    alerts:
+      - type: email

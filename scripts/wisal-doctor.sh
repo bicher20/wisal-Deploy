@@ -540,7 +540,7 @@ else
 
       if groupe services; then
         titre "Services (projet $PROJET)"
-        for s in postgres redis openfga clamav api worker statique sauvegarde; do
+        for s in postgres redis openfga clamav api worker statique sauvegarde supervision; do
           e=$(p_etat "$s")
           case "$e" in
             healthy) ok "Service $s : en bonne santé" ;;
