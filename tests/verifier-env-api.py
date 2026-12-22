@@ -21,6 +21,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -60,6 +61,15 @@ def charger_contrat(dossier):
 
 
 def rendre(env_file):
+    # Poste sans Docker (ni droits administrateur) ou WISAL_SANS_DOCKER=1 : rendu par tests/compose_sans_docker.py
+    # (PyYAML). La CI, qui a Docker, garde `docker compose config` ; verifier-config.py y compare les deux rendus.
+    if os.environ.get("WISAL_SANS_DOCKER") == "1" or shutil.which("docker") is None:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import compose_sans_docker
+        try:
+            return compose_sans_docker.rendre(os.path.join(DOK, "docker-compose.yml"), env_file)["services"]
+        except compose_sans_docker.ErreurInterpolation as e:
+            sys.exit(f"compose sans Docker ({env_file}) : {e}")
     r = subprocess.run(["docker", "compose", "-f", os.path.join(DOK, "docker-compose.yml"), "--env-file", env_file,
                         "config", "--format", "json"], capture_output=True, text=True)
     if r.returncode != 0:
@@ -108,6 +118,9 @@ def main():
     tete = subprocess.run(["git", "-C", dossier, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if tete and tete != attendue:
         print(f"  ⚠  wisal-backend est à {tete[:12]}, versions.env indique {attendue[:12]} : contrôle fait sur la copie fournie")
+    if os.environ.get("WISAL_SANS_DOCKER") == "1" or shutil.which("docker") is None:
+        print("  ⚠  MODE SANS DOCKER : compose rendu par tests/compose_sans_docker.py (PyYAML) ; non couvert : schéma"
+              " officiel de Compose et normalisations de Docker (couverts par la CI)")
     contrat, source = charger_contrat(dossier)
     print(f"Contrat de l'API : {source} ({len(contrat['properties'])} variables, {len(contrat['required'])} obligatoires)")
     if contrat.get("x-wisal-variables-directes") is None:

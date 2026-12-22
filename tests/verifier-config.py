@@ -31,15 +31,65 @@ def verifier(cond, message):
 
 
 # ------------------------------------------------------------------ 1. Compose
+# Docker présent (CI) : rendu par `docker compose config`, inchangé, puis comparé au rendu sans Docker (le repli est
+# ainsi vérifié à chaque CI). Docker absent (poste sans droits administrateur) ou WISAL_SANS_DOCKER=1 : rendu par
+# tests/compose_sans_docker.py (PyYAML), avec la liste de ce qui n'est pas couvert.
+sys.path.insert(0, ICI)
+import shutil  # noqa: E402
+
+import compose_sans_docker  # noqa: E402
+
+SANS_DOCKER = os.environ.get("WISAL_SANS_DOCKER") == "1" or shutil.which("docker") is None
+COMPOSE = os.path.join(DOK, "docker-compose.yml")
+if SANS_DOCKER:
+    print("  ⚠  MODE SANS DOCKER : compose rendu par tests/compose_sans_docker.py (PyYAML). Non couvert ici, couvert par la CI :"
+          " schéma officiel de Compose, normalisations de Docker (tailles, durées), « docker compose config » lui-même.")
+
+
+def rendre_compose(env_file, profils=()):
+    """Compose rendu en JSON (dict) ; None et un KO si le rendu échoue."""
+    nom = os.path.relpath(env_file, DOK)
+    if SANS_DOCKER:
+        try:
+            rendu = compose_sans_docker.rendre(COMPOSE, env_file, profils)
+        except compose_sans_docker.ErreurInterpolation as e:
+            verifier(False, f"rendu du compose sans Docker ({nom}) : {e}")
+            return None
+        verifier(True, f"rendu du compose sans Docker ({nom})")
+        return rendu
+    cmd = ["docker", "compose", "-f", COMPOSE, "--env-file", env_file]
+    for p in profils:
+        cmd += ["--profile", p]
+    r = subprocess.run(cmd + ["config", "--format", "json"], capture_output=True, text=True)
+    verifier(r.returncode == 0, f"docker compose config ({nom})" + ("" if r.returncode == 0 else " : " + r.stderr[:300]))
+    if r.returncode != 0:
+        return None
+    rendu = json.loads(r.stdout)
+    # Le repli sans Docker doit donner le même résultat sur ce que les contrôles lisent
+    try:
+        repli = compose_sans_docker.rendre(COMPOSE, env_file, profils)
+        s1, s2 = rendu["services"], repli["services"]
+        ecarts = []
+        if set(s1) != set(s2):
+            ecarts.append(f"services {sorted(set(s1) ^ set(s2))}")
+        for n in set(s1) & set(s2):
+            if s1[n].get("image") != s2[n].get("image"):
+                ecarts.append(f"{n}.image")
+            if set(s1[n].get("networks") or {}) != set(s2[n].get("networks") or {}):
+                ecarts.append(f"{n}.networks")
+            if (s1[n].get("environment") or {}) != (s2[n].get("environment") or {}):
+                ecarts.append(f"{n}.environment")
+    except compose_sans_docker.ErreurInterpolation as e:
+        ecarts = [str(e)]
+    verifier(not ecarts, f"rendu sans Docker identique à docker compose config ({nom} : services, images, réseaux, variables)"
+             + (f" (écarts : {ecarts})" if ecarts else ""))
+    return rendu
+
+
 print("Compose")
-sortie = subprocess.run(
-    ["docker", "compose", "-f", os.path.join(DOK, "docker-compose.yml"), "--env-file", os.path.join(DOK, "env.exemple"),
-     "--profile", "secours", "config", "--format", "json"],
-    capture_output=True, text=True)
-verifier(sortie.returncode == 0, "docker compose config sans erreur" + ("" if sortie.returncode == 0 else " : " + sortie.stderr[:300]))
-if sortie.returncode != 0:
+c = rendre_compose(os.path.join(DOK, "env.exemple"), ("secours",))
+if c is None:
     sys.exit(1)
-c = json.loads(sortie.stdout)
 svc = c["services"]
 attendus = {"postgres", "redis", "openfga-migrate", "openfga", "clamav", "api", "worker", "statique", "photon", "sauvegarde",
             "supervision", "umami-init", "umami", "umami-admin"}
@@ -363,14 +413,7 @@ verifier(chaine("wisal-http") == ["wisal-vers-https"], "HTTP redirigé vers HTTP
 print("Recette (recette/env.exemple + traefik/wisal-recette.yml)")
 
 
-def rendre(env_file):
-    r = subprocess.run(["docker", "compose", "-f", os.path.join(DOK, "docker-compose.yml"), "--env-file", env_file, "config", "--format", "json"],
-                       capture_output=True, text=True)
-    verifier(r.returncode == 0, f"docker compose config ({os.path.relpath(env_file, DOK)})" + ("" if r.returncode == 0 else " : " + r.stderr[:300]))
-    return json.loads(r.stdout) if r.returncode == 0 else None
-
-
-rec = rendre(os.path.join(DOK, "recette", "env.exemple"))
+rec = rendre_compose(os.path.join(DOK, "recette", "env.exemple"))
 prod = c
 if rec:
     rs, ps = rec["services"], prod["services"]

@@ -26,6 +26,19 @@ nettoyer() {
 }
 trap nettoyer EXIT
 
+# Poste sans Docker (aucun droit administrateur) : contrôles statiques seulement, et ce qui n'est PAS couvert.
+# Repli seulement si la commande docker est absente (ou WISAL_SANS_DOCKER=1) : en CI, un démon en panne reste un échec.
+if [[ "${WISAL_SANS_DOCKER:-}" == 1 ]] || ! command -v docker >/dev/null 2>&1; then
+  echo "⚠  MODE SANS DOCKER : contrôles statiques seulement (tests/verifier-config.py, partie « supervision »)."
+  echo "   Non couvert ici (couvert par la CI avec Docker) : construction de l'image, durcissement à l'exécution, chargement"
+  echo "   de config.yaml par Gatus, sonde de santé, historique SQLite, activation des alertes e-mail."
+  PY="$(command -v python3 || command -v python)" || { echo "python introuvable" >&2; exit 1; }
+  if sortie="$("$PY" "$ICI/verifier-config.py" 2>&1)"; then code=0; else code=$?; fi
+  printf '%s\n' "$sortie" | grep -iE 'supervision|MODE SANS DOCKER' || true
+  [[ $code == 0 ]] || { echo "verifier-config.py en échec" >&2; exit 1; }
+  echo SUPERVISION_STATIQUE_OK
+  exit 0
+fi
 command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || { echo "démon Docker indisponible : test à lancer en CI" >&2; exit 1; }
 
 echo "Image"
