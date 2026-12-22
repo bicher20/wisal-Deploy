@@ -65,7 +65,10 @@ for h in site.wisal.invalid admin.wisal.invalid api.wisal.invalid media.wisal.in
   grep -q "$h" <<<"$J" && ok "variable remplacée : $h sondé" || ko "adresse $h absente des résultats" x
 done
 grep -q '[$][{]' <<<"$J" && ko "variable \${…} non remplacée" x || ok "aucune variable \${…} restée telle quelle"
-docker logs "$C1" 2>&1 | grep -q 'configuredProviders=\[email\]' && ok "alerte e-mail configurée (SMTP Resend)" || ko "fournisseur e-mail non configuré" x
+# Journaux lus en entier avant la recherche : avec « set -o pipefail », « docker logs | grep -q » échoue au hasard
+# (grep -q s'arrête au premier résultat, docker logs reçoit SIGPIPE, le pipeline vaut 141).
+journaux() { docker logs "$1" 2>&1 || true; }
+grep -q 'configuredProviders=\[email\]' <<<"$(journaux "$C1")" && ok "alerte e-mail configurée (SMTP Resend)" || ko "fournisseur e-mail non configuré" x
 [ "$(docker exec "$C1" /usr/local/bin/busybox id -u)" = 65534 ] && ok "utilisateur non root (65534)" || ko "utilisateur"
 docker exec "$C1" /usr/local/bin/busybox touch /essai 2>/dev/null && ko "système de fichiers inscriptible" || ok "système de fichiers en lecture seule"
 [ "$(docker exec "$C1" /usr/local/bin/busybox grep -c '^CapEff:[[:space:]]*0*$' /proc/1/status)" = 1 ] && ok "aucune capacité Linux" || ko "capacités présentes"
@@ -79,5 +82,5 @@ attendre "$C2" && ok "redémarre sur le même volume" || ko "redémarrage" x
 DEBUT="$(docker inspect -f '{{.State.StartedAt}}' "$C2")"
 statuts "$C2" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(r["timestamp"][:19] < sys.argv[1][:19] for e in d for r in e.get("results", [])) else 1)' "$DEBUT" \
   && ok "historique conservé (résultats antérieurs au redémarrage relus dans SQLite)" || ko "historique perdu au redémarrage" x
-docker logs "$C2" 2>&1 | grep -q 'Ignoring provider=email' && ok "fournisseur e-mail ignoré sans SUPERVISION_ALERT_EMAIL" || ko "alerte e-mail active sans destinataire" x
+grep -q 'Ignoring provider=email' <<<"$(journaux "$C2")" && ok "fournisseur e-mail ignoré sans SUPERVISION_ALERT_EMAIL" || ko "alerte e-mail active sans destinataire" x
 echo SUPERVISION_TEST_OK
