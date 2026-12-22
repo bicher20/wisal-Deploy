@@ -105,3 +105,18 @@ endpoints:
       - "[RESPONSE_TIME] < 1000"
     alerts:
       - type: email
+
+  # Disponibilité réelle de l'API : base (select 1), Redis (PING) et retard de l'outbox OpenFGA (worker arrêté ?).
+  # 503 si l'une échoue ; réponse sans détail sensible : {"status":"ok|degraded","checks":{…:"ok|ko|en_retard"}}.
+  # Chaque vérification est bornée à 1 s côté API (HEALTH_CHECK_TIMEOUT_MS), en parallèle : 2 s laissent de la marge.
+  # Seuil de retard de l'outbox : HEALTH_OUTBOX_MAX_LAG_S de l'API (300 s par défaut). Décision du 22/12/2026.
+  - name: api-pret
+    group: interne
+    url: "http://api:4000/health/ready"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY].status == ok"
+      - "[RESPONSE_TIME] < 2000"
+    alerts:
+      - type: email

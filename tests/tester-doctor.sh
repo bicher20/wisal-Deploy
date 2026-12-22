@@ -145,6 +145,7 @@ fixtures() {  # fixtures DOSSIER production|recette
   rep "GET https://$d/api/revalidate" 403 ""
   rep "GET https://$admin/connexion" 200 "x-robots-tag: noindex, nofollow" ""
   rep "GET https://$api/health" 200 "" '{"status":"ok","checks":{"database":"ok","redis":"ok"}}'
+  rep "GET https://$api/health/ready" 200 "" '{"status":"ok","checks":{"database":"ok","redis":"ok","outbox":"ok"}}'
   rep "GET https://$api/health/live" 200 "${secu[@]}" "$([[ $inst == recette ]] && echo 'x-robots-tag: noindex, nofollow')" "" '{"status":"ok"}'
   rep "GET https://$media/" 404 "x-robots-tag: noindex, nofollow" ""
   rep "GET https://tiles.$d/current.pmtiles" 206 "content-range: bytes 0-6/1000" "" "PMTiles"
@@ -225,6 +226,9 @@ echo "Avertissements non bloquants"
 cp -R "$TMP/vert" "$TMP/av"; echo oui >"$TMP/av/sys/reboot"; echo 85 >"$TMP/av/sys/disque"; echo 3 >"$TMP/av/sys/maj_securite"
 lancer "$TMP/av"
 [[ $CODE == 0 ]] && grep -q 'WISAL PRÊT' <<<"$SORTIE" && [[ $(grep -c '⚠' <<<"$SORTIE") -ge 3 ]]; verifier $? "redémarrage, disque à 85 %, mises à jour en attente : ⚠ sans bloquer"
+cp -R "$TMP/vert" "$TMP/sans-ready"; echo 404 >"$TMP/sans-ready/http/$(cle 'GET https://api.wisal.ma/health/ready')"
+lancer "$TMP/sans-ready"
+[[ $CODE == 0 ]] && grep -q 'WISAL PRÊT' <<<"$SORTIE" && grep -q 'antérieure au 22/12/2026' <<<"$SORTIE"; verifier $? "API sans /health/ready (version antérieure) : information, toujours prêt"
 
 echo "Mesure d'audience : conseils"
 cp -R "$TMP/vert" "$TMP/umami"; echo 'ghcr.io/umami-software/umami:3.5.1' >"$TMP/umami/docker/image_umami"; sed -i '/^GOOGLE_SEARCH_CONSOLE_CREDENTIALS=/d' "$TMP/umami/docker/env_api"
@@ -282,6 +286,7 @@ cas "Access absent sur le panneau" "Cloudflare Access n'est pas actif sur deploy
 cas "Access contournable par l'IP" "deploy.wisal.ma est joignable directement par l'IP" -- "echo 200 > $(H 'GET https://deploy.wisal.ma/ via 203.0.113.10')"
 cas "ACME bloqué par Access" "renouvellement du certificat de deploy.wisal.ma sera bloqué" -- "printf '302\nlocation: https://wisal.cloudflareaccess.com/cdn-cgi/access/login\n\n' > $(H 'GET http://deploy.wisal.ma/.well-known/acme-challenge/wisal-doctor')"
 cas "API dégradée" "API en mauvaise santé" -- "printf '503\n\n{\"status\":\"degraded\",\"checks\":{\"database\":\"ko\",\"redis\":\"ok\"}}\n' > $(H 'GET https://api.wisal.ma/health')"
+cas "Outbox en retard" "API non prête" -- "printf '503\n\n{\"status\":\"degraded\",\"checks\":{\"database\":\"ok\",\"redis\":\"ok\",\"outbox\":\"en_retard\"}}\n' > $(H 'GET https://api.wisal.ma/health/ready')"
 cas "Worker arrêté" "Service worker : unhealthy" -- "echo unhealthy > docker/etat_worker"
 cas "ClamAV absent" "Service clamav : absent" -- "rm docker/etat_clamav"
 cas "Supervision arrêtée" "Service supervision : unhealthy" -- "echo unhealthy > docker/etat_supervision"

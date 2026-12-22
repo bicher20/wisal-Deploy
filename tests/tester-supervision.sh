@@ -3,7 +3,7 @@
 # Test du service « supervision » (Gatus, dokploy/supervision/) avec un vrai démon Docker (CI) :
 #   - construction de l'image (versions épinglées par digest) ;
 #   - démarrage avec le durcissement du compose : lecture seule, cap_drop ALL, no-new-privileges, utilisateur 65534 ;
-#   - sonde de santé du compose (busybox wget /health), 5 sondes chargées, variables ${…} remplacées ;
+#   - sonde de santé du compose (busybox wget /health), 6 sondes chargées (dont /health/ready), variables ${…} remplacées ;
 #   - historique SQLite écrit sur le volume ;
 #   - alertes e-mail actives avec un destinataire, ignorées sans destinataire (contrôle négatif).
 # Les adresses sondées sont en .invalid : aucune requête ne sort, aucun e-mail n'est envoyé (seuil de 3 échecs à
@@ -46,7 +46,7 @@ sante() { docker exec "$1" /usr/local/bin/busybox wget -q -O /dev/null http://12
 attendre() { # $1 conteneur : santé puis au moins un résultat par sonde
   local _
   for _ in $(seq 1 90); do
-    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 5 ]; then
+    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 6 ]; then
       return 0
     fi
     sleep 1
@@ -57,15 +57,18 @@ statuts() { docker exec "$1" /usr/local/bin/busybox wget -q -O - http://127.0.0.
 
 echo "Démarrage durci, alertes actives"
 lancer "$C1" "alertes@exemple.ma"
-attendre "$C1" && ok "en bonne santé (/health) et 5 sondes exécutées" || ko "démarrage" x
+attendre "$C1" && ok "en bonne santé (/health) et 6 sondes exécutées" || ko "démarrage" x
 J="$(statuts "$C1")"
 noms="$(python3 -c 'import json,sys; print(" ".join(sorted(e["group"] + "/" + e["name"] for e in json.load(sys.stdin))))' <<<"$J")"
-[ "$noms" = "interne/api-interne public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
+[ "$noms" = "interne/api-interne interne/api-pret public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
 for h in site.wisal.invalid admin.wisal.invalid api.wisal.invalid media.wisal.invalid "api:4000"; do
   grep -q "$h" <<<"$J" && ok "variable remplacée : $h sondé" || ko "adresse $h absente des résultats" x
 done
 grep -q '[$][{]' <<<"$J" && ko "variable \${…} non remplacée" x || ok "aucune variable \${…} restée telle quelle"
-docker logs "$C1" 2>&1 | grep -q 'configuredProviders=\[email\]' && ok "alerte e-mail configurée (SMTP Resend)" || ko "fournisseur e-mail non configuré" x
+# Journaux lus en entier avant la recherche : avec « set -o pipefail », « docker logs | grep -q » échoue au hasard
+# (grep -q s'arrête au premier résultat, docker logs reçoit SIGPIPE, le pipeline vaut 141).
+journaux() { docker logs "$1" 2>&1 || true; }
+grep -q 'configuredProviders=\[email\]' <<<"$(journaux "$C1")" && ok "alerte e-mail configurée (SMTP Resend)" || ko "fournisseur e-mail non configuré" x
 [ "$(docker exec "$C1" /usr/local/bin/busybox id -u)" = 65534 ] && ok "utilisateur non root (65534)" || ko "utilisateur"
 docker exec "$C1" /usr/local/bin/busybox touch /essai 2>/dev/null && ko "système de fichiers inscriptible" || ok "système de fichiers en lecture seule"
 [ "$(docker exec "$C1" /usr/local/bin/busybox grep -c '^CapEff:[[:space:]]*0*$' /proc/1/status)" = 1 ] && ok "aucune capacité Linux" || ko "capacités présentes"
@@ -79,5 +82,5 @@ attendre "$C2" && ok "redémarre sur le même volume" || ko "redémarrage" x
 DEBUT="$(docker inspect -f '{{.State.StartedAt}}' "$C2")"
 statuts "$C2" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(r["timestamp"][:19] < sys.argv[1][:19] for e in d for r in e.get("results", [])) else 1)' "$DEBUT" \
   && ok "historique conservé (résultats antérieurs au redémarrage relus dans SQLite)" || ko "historique perdu au redémarrage" x
-docker logs "$C2" 2>&1 | grep -q 'Ignoring provider=email' && ok "fournisseur e-mail ignoré sans SUPERVISION_ALERT_EMAIL" || ko "alerte e-mail active sans destinataire" x
+grep -q 'Ignoring provider=email' <<<"$(journaux "$C2")" && ok "fournisseur e-mail ignoré sans SUPERVISION_ALERT_EMAIL" || ko "alerte e-mail active sans destinataire" x
 echo SUPERVISION_TEST_OK
