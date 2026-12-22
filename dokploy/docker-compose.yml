@@ -115,6 +115,16 @@ x-backend-env: &backend-env
   UMAMI_DATABASE_URL: postgres://umami:${UMAMI_DB_PASSWORD:?UMAMI_DB_PASSWORD manquant (scripts/generer-secrets.sh)}@postgres:5432/umami
   # Google Search Console (onglet Référencement) : clé JSON du compte de service, collée telle quelle (ou en base64)
   GOOGLE_SEARCH_CONSOLE_CREDENTIALS: ${GOOGLE_SEARCH_CONSOLE_CREDENTIALS:-}
+  # Studio visuel : aucun service de génération ici. Défaut sûr : sdcpp sans SDCPP_URL = studio « indisponible »
+  # (jamais d'images factices validables en production). OpenAI : coût par image à saisir dans l'admin, sinon refus.
+  VISUELS_FOURNISSEUR: ${VISUELS_FOURNISSEUR:-sdcpp}
+  VISUELS_FACTICE_AUTORISE: ${VISUELS_FACTICE_AUTORISE:-false}
+  VISUELS_DELAI_MS: ${VISUELS_DELAI_MS:-120000}
+  SDCPP_URL: ${SDCPP_URL:-}
+  SDCPP_API_KEY: ${SDCPP_API_KEY:-}
+  SDCPP_MODELE: ${SDCPP_MODELE:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  VISUELS_OPENAI_MODELE: ${VISUELS_OPENAI_MODELE:-}
 
 services:
   # ---------------------------------------------------------------- Données (réseau interne uniquement)
