@@ -47,6 +47,7 @@ for l in "User=github-runner" "ExecStart=/opt/github-runner/wisal-front/run.sh" 
 done
 if command -v systemd-analyze >/dev/null 2>&1; then
   out=$(systemd-analyze verify "$u" 2>&1 | grep -vE 'not executable|No such file|Failed to|Unit .* not found|run\.sh' || true)
+  [[ -z "$out" ]] || printf '    %s\n' "$out"
   [[ -z "$out" ]]; verifier $? "systemd-analyze verify : aucune erreur de syntaxe"
 fi
 grep -qx 'DOCKER_HOST=unix:///run/user/1001/docker.sock' "$TMP/gen/runner.env" && grep -qx 'WISAL_RUNNER_TRAVAIL=/opt/github-runner/wisal-front/_work' "$TMP/gen/runner.env" \
