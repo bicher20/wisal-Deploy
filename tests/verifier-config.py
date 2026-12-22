@@ -179,6 +179,15 @@ def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
             e.append(f"sonde {nom} : alerte e-mail absente")
     if (sondes.get("api-interne") or {}).get("url") != "http://api:4000/health/live":
         e.append("sonde interne de l'API (http://api:4000/health/live) absente")
+    # Disponibilité réelle (base, Redis, retard de l'outbox) : réseau interne, 200 ET status ok, alerte e-mail
+    pret = sondes.get("api-pret") or {}
+    cond_pret = pret.get("conditions") or []
+    if pret.get("url") != "http://api:4000/health/ready":
+        e.append("sonde de disponibilité de l'API (http://api:4000/health/ready) absente")
+    if not ("[STATUS] == 200" in cond_pret and "[BODY].status == ok" in cond_pret and any(c.startswith("[RESPONSE_TIME] <") for c in cond_pret)):
+        e.append("sonde api-pret : conditions code 200, [BODY].status == ok et temps de réponse attendues")
+    if {"type": "email"} not in (pret.get("alerts") or []):
+        e.append("sonde api-pret : alerte e-mail absente")
     fournies = set(env) | {"PATH", "HOME"}
     lignes_utiles = "\n".join(l for l in texte_conf.splitlines() if not l.lstrip().startswith("#"))
     manquantes = sorted(set(re.findall(r"\$\{([A-Z0-9_]+)\}", lignes_utiles)) - fournies)
@@ -213,6 +222,10 @@ alterations = {
     "sonde site sans condition de certificat": lambda s, c: c["endpoints"][0].update(conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 3000"]),
     "variable non fournie": lambda s, c: s["environment"].pop("SUPERVISION_URL_MEDIA"),
     "accès aux secrets de la base": lambda s, c: s["environment"].update(DATABASE_URL="postgres://"),
+    "sonde /health/ready retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "api-pret"]),
+    "sonde /health/ready sans contrôle du corps": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(
+        conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 2000"]),
+    "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").pop("alerts"),
 }
 for nom_alt, alterer in alterations.items():
     s_alt, c_alt = copy.deepcopy(svc["supervision"]), copy.deepcopy(conf_sup)

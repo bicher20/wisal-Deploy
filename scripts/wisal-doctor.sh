@@ -503,6 +503,14 @@ if groupe api; then
     detail=$(printf '%s' "$corps" | grep -oE '"(database|redis)":"ko"' | tr -d '"' | tr '\n' ' ')
     ko "API en mauvaise santé : https://$API/health → $(http_code "$rep") ${detail}" "Dokploy → Compose wisal → Logs du service api (et postgres/redis si cités)."
   fi
+  # Disponibilité réelle (22/12/2026) : base, Redis et retard de l'outbox OpenFGA (worker arrêté ?)
+  rep=$(p_http GET "https://$API/health/ready"); corps=$(http_corps "$rep"); code=$(http_code "$rep")
+  if [[ "$code" == 200 && "$corps" == *'"status":"ok"'* ]]; then ok "API prête (base, Redis, outbox à jour) : https://$API/health/ready"
+  elif [[ "$code" == 404 ]]; then info "Sonde https://$API/health/ready absente : version de l'API antérieure au 22/12/2026."
+  else
+    detail=$(printf '%s' "$corps" | grep -oE '"(database|redis|outbox)":"(ko|en_retard)"' | tr -d '"' | tr '\n' ' ')
+    ko "API non prête : https://$API/health/ready → ${code} ${detail}" "outbox:en_retard = droits OpenFGA en attente : Dokploy → Compose wisal → Logs des services worker et openfga (worker arrêté ?) ; sinon logs du service api."
+  fi
   if [[ -n "$TILES" ]]; then
     rep=$(p_http GET "https://$TILES/current.pmtiles" "" "" "Range: bytes=0-6"); code=$(http_code "$rep")
     if [[ "$code" == 206 && "$(http_corps "$rep")" == PMTiles* ]]; then ok "Carte de secours servie (https://$TILES/current.pmtiles, requêtes partielles)"
