@@ -13,11 +13,15 @@
 #                                       écrit le fichier (REF par défaut : main ; étiquette, branche ou SHA acceptés)
 #   bash scripts/versions.sh proposer  --depuis-recette                  production = exactement ce qui a été testé en recette
 #   bash scripts/versions.sh publier   [--recette] [--sans-controle-ci]   place les branches sur les commits du fichier
+#   bash scripts/versions.sh publier   [--recette] --simulation           mêmes contrôles, affiche ce qui serait publié,
+#                                                                         n'écrit RIEN sur GitHub (code 0 si publiable)
 #   bash scripts/versions.sh retour    [--recette] [COMMIT]               remet le fichier tel qu'au déploiement précédent
 #                                                                         (ou tel qu'au COMMIT de wisal-deploy indiqué)
 # Garde-fous de « publier » : fichier commité ET poussé (l'état déployé est toujours tracé dans wisal-deploy),
 # commits complets (40 caractères), en production commits présents sur main et CI verte (statut « ci-locale » ou
 # contrôles GitHub Actions réussis). Codes de sortie : 0 succès, 1 refus ou erreur, 2 mauvaise utilisation.
+# Outils : bash, git et gh (connecté par « gh auth login ») ; ni jq ni curl (gh filtre lui-même avec --jq).
+# Windows sans droits administrateur : scripts/versions.ps1 (Git portable + gh).
 # Guide : docs/09-deploiement.md § 11 (publier) et § 12 (retour arrière). Tests : tests/tester-versions.sh.
 set -uo pipefail
 
@@ -25,16 +29,17 @@ RACINE="$(cd "$(dirname "$0")/.." && pwd)"
 PROPRIETAIRE="${WISAL_GITHUB_PROPRIETAIRE:-bicher20}"
 APPLIS=(backend front admin)
 
-aide() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+aide() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
 erreur() { printf '✘ %s\n' "$*" >&2; }
 
 ACTION="${1:-}"; [[ $# -gt 0 ]] && shift
 ENV_NOM=production; FICHIER_NOM=versions.env; BRANCHE=production
-SANS_CI=0; DEPUIS_RECETTE=0; ARGS=()
+SANS_CI=0; DEPUIS_RECETTE=0; SIMULATION=0; ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --recette) ENV_NOM=recette; FICHIER_NOM=versions-recette.env; BRANCHE=recette ;;
     --sans-controle-ci) SANS_CI=1 ;;
+    --simulation) SIMULATION=1 ;;
     --depuis-recette) DEPUIS_RECETTE=1 ;;
     -h|--aide) aide; exit 0 ;;
     -*) erreur "option inconnue : $1"; exit 2 ;;
@@ -54,7 +59,9 @@ ecrire() {
   rm -f "$tmp"
 }
 sha_valide() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
-api() { gh api "$@" 2>/dev/null; }
+# En cas d'erreur HTTP (404…), « gh api » écrit le corps JSON de l'erreur sur la sortie standard, même avec --jq :
+# on ne le renvoie jamais à l'appelant (sinon une branche absente passait pour un SHA « {"message":… »).
+api() { local sortie; sortie="$(gh api "$@" 2>/dev/null)" || return 1; [[ -z "$sortie" ]] || printf '%s\n' "$sortie"; }
 
 verifier_gh() {
   command -v gh >/dev/null 2>&1 || { erreur "la commande gh (GitHub CLI) est requise : https://cli.github.com puis « gh auth login »"; exit 1; }
@@ -67,7 +74,10 @@ verifier_fichier() {
 }
 
 # SHA actuel de la branche d'environnement sur GitHub (vide si la branche n'existe pas encore)
-sha_branche() { api "repos/$PROPRIETAIRE/$(depot "$1")/git/ref/heads/$BRANCHE" --jq .object.sha || true; }
+sha_branche() {
+  local s; s="$(api "repos/$PROPRIETAIRE/$(depot "$1")/git/ref/heads/$BRANCHE" --jq .object.sha || true)"
+  if sha_valide "$s"; then echo "$s"; fi
+}
 
 cmd_etat() {
   verifier_gh; verifier_fichier
@@ -133,9 +143,14 @@ cmd_publier() {
   verifier_gh; verifier_fichier
   # 1. L'état publié doit être celui de wisal-deploy sur GitHub (traçabilité, retour arrière possible)
   git -C "$RACINE" fetch -q origin main 2>/dev/null || { erreur "impossible de lire origin/main de wisal-deploy (git fetch)"; exit 1; }
+  [[ $SIMULATION == 1 ]] && echo "SIMULATION ($ENV_NOM) : contrôles réels, aucune écriture sur GitHub."
   if ! git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM" || ! git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM"; then
-    erreur "$FICHIER_NOM diffère de la version poussée sur GitHub : git add $FICHIER_NOM && git commit && git push, puis relancer"
-    exit 1
+    if [[ $SIMULATION == 1 ]]; then
+      echo "⚠ $FICHIER_NOM diffère de la version poussée sur GitHub : la publication réelle le refusera tant qu'il n'est pas commité et poussé."
+    else
+      erreur "$FICHIER_NOM diffère de la version poussée sur GitHub : git add $FICHIER_NOM && git commit && git push, puis relancer"
+      exit 1
+    fi
   fi
   # 2. Contrôles avant de toucher à quoi que ce soit (tout ou rien)
   local a dep sha refus=0
@@ -157,6 +172,11 @@ cmd_publier() {
   for a in "${APPLIS[@]}"; do
     dep="$(depot "$a")"; sha="$(lire "$a")"; actuel="$(sha_branche "$a")"
     if [[ "$actuel" == "$sha" ]]; then echo "= $dep : branche « $BRANCHE » déjà sur ${sha:0:12}"; continue; fi
+    if [[ $SIMULATION == 1 ]]; then
+      if [[ -z "$actuel" ]]; then echo "→ $dep : créerait la branche « $BRANCHE » sur $sha"
+      else echo "→ $dep : déplacerait la branche « $BRANCHE » de ${actuel:0:12} vers $sha"; fi
+      changes+=("$a"); continue
+    fi
     if [[ -z "$actuel" ]]; then
       api -X POST "repos/$PROPRIETAIRE/$dep/git/refs" -f "ref=refs/heads/$BRANCHE" -f "sha=$sha" >/dev/null \
         || { erreur "$dep : création de la branche « $BRANCHE » refusée (droits du compte gh ?)"; exit 1; }
@@ -167,6 +187,10 @@ cmd_publier() {
     echo "✔ $dep : branche « $BRANCHE » → ${sha:0:12}"; changes+=("$a")
   done
   echo
+  if [[ $SIMULATION == 1 ]]; then
+    echo "Simulation terminée : ${#changes[@]} branche(s) à placer, rien n'a été écrit sur GitHub."
+    echo "SIMULATION_OK"; return 0
+  fi
   if [[ ${#changes[@]} == 0 ]]; then echo "Branches déjà à jour : rien à redéployer."; echo "VERSIONS_PUBLIEES"; return 0; fi
   local suf=""; [[ $ENV_NOM == recette ]] && suf="-test"
   local compose=wisal; [[ $ENV_NOM == recette ]] && compose=wisal-recette

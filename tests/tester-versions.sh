@@ -30,12 +30,17 @@ while [[ $# -gt 0 ]]; do
 done
 echo "$methode $chemin ${champs[*]}" >>"$E/journal"
 val() { local c; for c in "${champs[@]}"; do [[ "$c" == "$1="* ]] && echo "${c#*=}"; done; }
+# Comme le vrai gh (2.x) : sur une erreur HTTP, corps JSON de l'erreur sur la sortie STANDARD (même avec --jq),
+# message court sur la sortie d'erreur, code 1
+introuvable() { echo "{\"message\":\"$1\",\"status\":\"404\"}"; echo "gh: $1 (HTTP 404)" >&2; exit 1; }
 if [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/git/ref/heads/(.+)$ ]]; then
-  f="$E/refs/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"; [[ -f "$f" ]] && cat "$f" || { echo '{"message":"Not Found"}' >&2; exit 1; }
+  f="$E/refs/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"; [[ -f "$f" ]] && cat "$f" || introuvable "Not Found"
 elif [[ $methode == POST && "$chemin" =~ ^repos/[^/]+/([^/]+)/git/refs$ ]]; then
   r="$(val ref)"; echo "$(val sha)" >"$E/refs/${BASH_REMATCH[1]}_${r#refs/heads/}"
 elif [[ $methode == PATCH && "$chemin" =~ ^repos/[^/]+/([^/]+)/git/refs/heads/(.+)$ ]]; then
   [[ -f "$E/refus_patch" ]] && exit 1
+  # GitHub refuse de déplacer une branche qui n'existe pas (422 « Reference does not exist »)
+  [[ -f "$E/refs/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}" ]] || introuvable "Reference does not exist"
   echo "$(val sha)" >"$E/refs/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"
 elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/compare/main\.\.\.(.+)$ ]]; then
   f="$E/compare/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"; [[ -f "$f" ]] && cat "$f" || echo diverged
@@ -46,7 +51,7 @@ elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/commits/([^/]+)/check-runs$ ]]; then
 elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/commits/([0-9a-f]{40})$ ]]; then
   echo "${BASH_REMATCH[2]}"
 elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/commits/(.+)$ ]]; then
-  f="$E/commits/${BASH_REMATCH[1]}_${BASH_REMATCH[2]//\//_}"; [[ -f "$f" ]] && cat "$f" || { echo '{"message":"No commit found"}' >&2; exit 1; }
+  f="$E/commits/${BASH_REMATCH[1]}_${BASH_REMATCH[2]//\//_}"; [[ -f "$f" ]] && cat "$f" || introuvable "No commit found for SHA: ${BASH_REMATCH[2]}"
 else
   exit 1
 fi
@@ -101,6 +106,14 @@ V publier >"$TMP/pub3" 2>&1; code=$?
 rm -f "$E/status/wisal-front_$B1"; echo "success skipped" >"$E/checks/wisal-front_$B1"
 
 echo "Publier : création des branches"
+V etat >"$TMP/etat0" 2>&1; code=$?
+[[ $code == 1 ]] && [[ $(grep -c 'branche « production » absente' "$TMP/etat0") == 3 ]] && ! grep -q 'message' "$TMP/etat0"
+verifier $? "etat : branches « production » encore absentes signalées comme absentes (pas d'erreur JSON prise pour un SHA)"
+n=$(nb_ecritures); V publier --simulation >"$TMP/sim1" 2>&1; code=$?
+[[ $code == 0 && $(nb_ecritures) == "$n" ]] && [[ $(grep -c "créerait la branche « production »" "$TMP/sim1") == 3 ]] && grep -q SIMULATION_OK "$TMP/sim1" && [[ -z "$(branche backend production)" ]]
+verifier $? "publier --simulation : 3 créations annoncées, aucune écriture sur GitHub"
+rm -f "$E/compare/wisal-admin_$C1"; V publier --simulation >"$TMP/sim2" 2>&1; code=$?; sur_main admin "$C1"
+[[ $code == 1 && $(nb_ecritures) == "$n" ]] && grep -q "wisal-admin : ${C1:0:12} n'est pas un commit de main" "$TMP/sim2"; verifier $? "publier --simulation : refus annoncé (code 1) quand un contrôle échoue, aucune écriture"
 V publier >"$TMP/pub4" 2>&1; code=$?
 [[ $code == 0 && $(branche backend production) == "$A1" && $(branche front production) == "$B1" && $(branche admin production) == "$C1" ]]
 verifier $? "publier : branches « production » créées sur les commits de versions.env (contrôles GitHub Actions acceptés)"
