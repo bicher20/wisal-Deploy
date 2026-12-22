@@ -154,7 +154,7 @@ fixtures() {  # fixtures DOSSIER production|recette
   : >"$D/sys/port_panneau"; echo 42 >"$D/sys/disque"; echo 12 >"$D/sys/disque_externe"; echo monte >"$D/sys/nfs"
   echo 0 >"$D/sys/maj_securite"; echo enabled >"$D/sys/unattended"; echo non >"$D/sys/reboot"; echo active >"$D/sys/ufw"; echo active >"$D/sys/fail2ban"
   echo "wisal-$inst-k2x9" >"$D/docker/projet"
-  for s in postgres redis openfga clamav api worker statique sauvegarde; do echo healthy >"$D/docker/etat_$s"; done
+  for s in postgres redis openfga clamav api worker statique sauvegarde supervision; do echo healthy >"$D/docker/etat_$s"; done
   local suf=""; [[ $inst == recette ]] && suf=-test
   echo 1/1 >"$D/docker/repliques_wisal-front$suf"; echo 1/1 >"$D/docker/repliques_wisal-admin$suf"
   {
@@ -271,6 +271,7 @@ cas "ACME bloqué par Access" "renouvellement du certificat de deploy.wisal.ma s
 cas "API dégradée" "API en mauvaise santé" -- "printf '503\n\n{\"status\":\"degraded\",\"checks\":{\"database\":\"ko\",\"redis\":\"ok\"}}\n' > $(H 'GET https://api.wisal.ma/health')"
 cas "Worker arrêté" "Service worker : unhealthy" -- "echo unhealthy > docker/etat_worker"
 cas "ClamAV absent" "Service clamav : absent" -- "rm docker/etat_clamav"
+cas "Supervision arrêtée" "Service supervision : unhealthy" -- "echo unhealthy > docker/etat_supervision"
 cas "Photon en échec" "Service photon : unhealthy" -- "echo unhealthy > docker/etat_photon"
 cas "Redis muet" "Redis ne répond pas" -- "rm docker/exec_redis_ping"
 cas "PostgreSQL refuse" "PostgreSQL n'accepte pas" -- "echo 'no response' > docker/exec_pg_isready"

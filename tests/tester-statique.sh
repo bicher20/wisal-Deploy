@@ -40,6 +40,8 @@ grep -qi '^server:' <<<"$H" && ko "en-tête Server présent" || ok "pas d'en-tê
 [ "$(code http://127.0.0.1:18080/private/cv.pdf)" = 404 ] && ok "zone privée inaccessible (chemin direct)" || ko "zone privée exposée"
 [ "$(code -X POST http://127.0.0.1:18080/immo/a.webp)" = 405 ] && ok "POST refusé (405)" || ko "POST accepté"
 [ "$(code http://127.0.0.1:18080/immo/a.webp.tmp-12-1700000000000)" = 404 ] && ok "écriture interrompue jamais servie" || ko "fichier .tmp- servi"
+[ "$(curl -s http://127.0.0.1:18080/sante)" = ok ] && ok "sonde publique media /sante (supervision)" || ko "sonde media /sante"
+[ "$(code -X POST http://127.0.0.1:18080/sante)" = 405 ] && ok "sonde media : POST refusé (405)" || ko "sonde media : POST accepté"
 
 echo "Tuiles"
 [ "$(code -H 'Range: bytes=0-99' http://127.0.0.1:18081/current.pmtiles)" = 206 ] && ok "Range → 206 via current.pmtiles" || ko "Range"

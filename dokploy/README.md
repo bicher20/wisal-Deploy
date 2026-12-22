@@ -4,14 +4,15 @@ Guide pas à pas : **[docs/09-deploiement.md](../docs/09-deploiement.md)**.
 
 | Fichier | Rôle |
 |---|---|
-| `docker-compose.yml` | Compose Dokploy « wisal » : api, worker, postgres (PostGIS), redis, openfga, clamav, statique (media + tuiles), sauvegarde, photon (profil `secours`). Aucun port publié ; bases sur réseau interne ; api/worker/statique/sauvegarde en lecture seule, sans capacités Linux. L'API publie le modèle OpenFGA puis applique les migrations à chaque démarrage. |
+| `docker-compose.yml` | Compose Dokploy « wisal » : api, worker, postgres (PostGIS), redis, openfga, clamav, statique (media + tuiles), sauvegarde, supervision (Gatus), photon (profil `secours`). Aucun port publié ; bases sur réseau interne ; api/worker/statique/sauvegarde/supervision en lecture seule, sans capacités Linux. L'API publie le modèle OpenFGA puis applique les migrations à chaque démarrage. |
 | `traefik/wisal.yml` | Routage public par le Traefik de Dokploy (à copier dans *Traefik File System* → `dynamic/wisal.yml`) : HTTPS Let's Encrypt, www → domaine nu, en-têtes de sécurité, limite de débit du site, liste d'IP facultative (admin.* et /api/admin/*), /api/revalidate refusé, envois API ≤ 110 Mo, middleware Cloudflare pour le panneau. |
 | `env.exemple` | Variables à saisir dans Dokploy (valeurs factices). |
 | `postgres/` | Image PostGIS + création de la base `openfga` (aucun fichier du dépôt monté : Dokploy reclone à chaque déploiement). |
 | `statique/` | Caddy interne HTTP : media (:8080, zone publique seulement) et tuiles PMTiles (:8081, Range, CORS Wisal). |
 | `sauvegarde/` | Sauvegarde nocturne incrémentale et dédupliquée (restic, binaire officiel épinglé par empreinte) des bases et fichiers, chiffrée, vers netcup Storage Space (NFS) et/ou S3 ; rotation GFS 7/4/6, vérification hebdomadaire avec restauration test, journal, alerte e-mail, healthcheck. |
+| `supervision/` | Gatus (image officielle épinglée par version et digest) + `config.yaml` versionné : sondes HTTPS du site, de l'API, de l'admin et des médias (code, temps de réponse, certificat), sonde interne de l'API, alerte e-mail (SMTP Resend), historique SQLite. Tableau de bord non publié (tunnel SSH, docs/09 § 14). |
 | `recette/` | Environnement de recette test.wisal.ma (même compose, autre instance) : `env.exemple`, `README.md`. Routage : `traefik/wisal-recette.yml`. |
-| `tests/` | `verifier-config.py` (compose prod + recette, simulation du routage Traefik, doc et guide J0), `tester-statique.sh` (vrai Caddy), `tester-sauvegarde.sh` (sauvegarde + restauration réelles), `tester-doctor.sh`, `tester-secrets.sh`, `tester-runner.sh` (kit de déploiement). |
+| `tests/` | `verifier-config.py` (compose prod + recette, simulation du routage Traefik, doc et guide J0), `tester-statique.sh` (vrai Caddy), `tester-sauvegarde.sh` (sauvegarde + restauration réelles), `tester-doctor.sh`, `tester-secrets.sh`, `tester-runner.sh` (kit de déploiement), `tester-supervision.sh` (image de supervision construite et lancée durcie, CI). |
 
 L'API et le worker sont construits depuis le dépôt `wisal-backend` (son Dockerfile), branche d'environnement `production` (`recette` en recette). Le site (`wisal-front`) et l'admin (`wisal-admin`) sont des **Applications** Dokploy construites depuis leurs propres dépôts, même branche (App Names exacts `wisal-front` et `wisal-admin`). Les branches sont placées sur les versions de `versions.env` par `scripts/versions.sh publier`.
 
@@ -27,6 +28,7 @@ bash tests/tester-doctor.sh                 # DOCTOR_TEST_OK
 bash tests/tester-secrets.sh                # SECRETS_TEST_OK
 bash tests/tester-runner.sh                 # RUNNER_TEST_OK (WISAL_APPLIS=dossier des 3 dépôts pour vérifier leurs workflows)
 bash tests/tester-versions.sh               # VERSIONS_TEST_OK
+bash tests/tester-supervision.sh            # SUPERVISION_TEST_OK (démon Docker nécessaire : tourne en CI)
 python3 tests/verifier-env-api.py --applis ..   # ENV_API_OK (env.schema.json de l'API ↔ compose)
 shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh tests/*.sh maps/*.sh secours-caddy/*.sh
 ```

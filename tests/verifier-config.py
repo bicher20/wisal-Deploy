@@ -41,11 +41,11 @@ if sortie.returncode != 0:
     sys.exit(1)
 c = json.loads(sortie.stdout)
 svc = c["services"]
-attendus = {"postgres", "redis", "openfga-migrate", "openfga", "clamav", "api", "worker", "statique", "photon", "sauvegarde"}
+attendus = {"postgres", "redis", "openfga-migrate", "openfga", "clamav", "api", "worker", "statique", "photon", "sauvegarde", "supervision"}
 verifier(set(svc) == attendus, f"services attendus ({', '.join(sorted(attendus))})")
 verifier(all(not s.get("ports") for s in svc.values()), "aucun port publié sur l'hôte")
 verifier(all("no-new-privileges:true" in (s.get("security_opt") or []) for s in svc.values()), "no-new-privileges partout")
-for n in ("api", "worker", "statique", "sauvegarde"):
+for n in ("api", "worker", "statique", "sauvegarde", "supervision"):
     verifier("ALL" in (svc[n].get("cap_drop") or []), f"{n} : cap_drop ALL")
     verifier(svc[n].get("read_only") is True, f"{n} : système de fichiers en lecture seule")
 for n in ("statique", "sauvegarde"):
@@ -66,7 +66,7 @@ verifier("wisal-api" in alias["api"], "alias wisal-api sur dokploy-network")
 verifier("wisal-statique" in alias["statique"], "alias wisal-statique sur dokploy-network")
 verifier({"4000"} <= set(map(str, svc["api"].get("expose", []))), "api expose 4000")
 verifier({"8080", "8081"} <= set(map(str, svc["statique"].get("expose", []))), "statique expose 8080 et 8081")
-for nom in ("pgdata", "redisdata", "clamdb", "storage", "photondata", "sauvegardes"):
+for nom in ("pgdata", "redisdata", "clamdb", "storage", "photondata", "sauvegardes", "supervision"):
     verifier(nom in c.get("volumes", {}), f"volume nommé {nom}")
 verifier(any(v.get("source") == "storage" and v.get("read_only") for v in svc["statique"]["volumes"]), "statique : stockage en lecture seule")
 verifier(any(v.get("source") == "storage" and v.get("read_only") for v in svc["sauvegarde"]["volumes"]), "sauvegarde : stockage en lecture seule")
@@ -115,6 +115,112 @@ verifier('sha256sum -c -' in dockerfile and "github.com/restic/restic/releases/d
 script = open(os.path.join(DOK, "sauvegarde", "sauvegarde.sh"), encoding="utf-8").read()
 verifier("--exclude '*-sm.webp'" in script and "quarantaine" in script and "--exclude '*.tmp-*'" in script, "sauvegarde : vignettes, temporaires et quarantaine exclus")
 verifier("pg_dump -d \"$base\" -Fc" in script, "sauvegarde : pg_dump format personnalisé")
+
+# ---- Supervision (Gatus) : durcissement, réseaux minimaux, tableau de bord non publié, sondes, aucun secret en clair
+SUP = os.path.join(DOK, "supervision")
+conf_sup = yaml.safe_load(open(os.path.join(SUP, "config.yaml"), encoding="utf-8"))
+texte_conf_sup = open(os.path.join(SUP, "config.yaml"), encoding="utf-8").read()
+dockerfile_sup = open(os.path.join(SUP, "Dockerfile"), encoding="utf-8").read()
+SONDES_PUBLIQUES = {"site": "${SUPERVISION_URL_SITE}", "api": "${SUPERVISION_URL_API}/health/live",
+                    "admin": "${SUPERVISION_URL_ADMIN}", "media": "${SUPERVISION_URL_MEDIA}/sante"}
+
+
+def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
+    """Écarts du service « supervision » rendu par le compose et de sa configuration Gatus (liste vide = conforme)."""
+    e = []
+    if s.get("ports"):
+        e.append("port publié")
+    if "no-new-privileges:true" not in (s.get("security_opt") or []) or "ALL" not in (s.get("cap_drop") or []):
+        e.append("durcissement (no-new-privileges, cap_drop ALL)")
+    if s.get("read_only") is not True:
+        e.append("système de fichiers inscriptible")
+    if s.get("user") != "65534:65534":
+        e.append("utilisateur non root 65534 attendu")
+    if set(s.get("networks") or {}) != {"default"}:
+        e.append(f"réseaux {sorted(s.get('networks') or {})} au lieu de default seul (ni bases ni Traefik)")
+    if not (s.get("healthcheck") or {}).get("test"):
+        e.append("healthcheck absent")
+    if not str(((s.get("deploy") or {}).get("resources") or {}).get("limits", {}).get("memory") or ""):
+        e.append("limite mémoire absente")
+    if (s.get("logging") or {}).get("options", {}).get("max-size") != "10m":
+        e.append("rotation des journaux absente")
+    if not any(v.get("source") == "supervision" and v.get("target") == "/data" for v in s.get("volumes", [])):
+        e.append("historique hors du volume nommé « supervision »")
+    env = s.get("environment") or {}
+    interdites = [k for k in env if k.startswith(("BACKUP_", "POSTGRES", "REDIS", "JWT", "TOKEN_", "OPENFGA", "WISAL_GITHUB"))
+                  or k in ("DATABASE_URL", "API_INTERNAL_TOKEN", "REVALIDATE_TOKEN")]
+    if interdites:
+        e.append(f"variables sans rapport avec la supervision : {interdites}")
+    if not re.search(r"^FROM twinproduction/gatus:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$", dockerfile_txt, re.M):
+        e.append("image Gatus non épinglée (version + digest)")
+    if not re.search(r"^FROM busybox:[0-9.]+-musl@sha256:[0-9a-f]{64} AS outils$", dockerfile_txt, re.M):
+        e.append("busybox non épinglé (version + digest)")
+    if not re.search(r"^USER 65534:65534$", dockerfile_txt, re.M):
+        e.append("image sans utilisateur non root")
+    stockage = conf.get("storage") or {}
+    if stockage.get("type") != "sqlite" or not str(stockage.get("path", "")).startswith("/data/"):
+        e.append("historique non stocké en SQLite sur /data")
+    if "security" in conf:
+        e.append("section security inattendue (le tableau de bord n'est pas publié)")
+    courriel = (conf.get("alerting") or {}).get("email") or {}
+    if courriel.get("password") != "${RESEND_API_KEY}" or courriel.get("to") != "${SUPERVISION_ALERT_EMAIL}":
+        e.append("identifiants SMTP ou destinataire écrits en clair (variables ${…} attendues)")
+    if courriel.get("host") != "smtp.resend.com" or courriel.get("port") != 465:
+        e.append("SMTP Resend (smtp.resend.com:465) attendu")
+    sondes = {x["name"]: x for x in conf.get("endpoints") or []}
+    for nom, url in SONDES_PUBLIQUES.items():
+        x = sondes.get(nom) or {}
+        cond = " ".join(x.get("conditions") or [])
+        if x.get("url") != url:
+            e.append(f"sonde {nom} : adresse {x.get('url')!r} au lieu de {url!r}")
+        if not ("[STATUS] == 200" in cond and "[RESPONSE_TIME] <" in cond and "[CERTIFICATE_EXPIRATION] >" in cond):
+            e.append(f"sonde {nom} : conditions code HTTP, temps de réponse et certificat attendues")
+        if {"type": "email"} not in (x.get("alerts") or []):
+            e.append(f"sonde {nom} : alerte e-mail absente")
+    if (sondes.get("api-interne") or {}).get("url") != "http://api:4000/health/live":
+        e.append("sonde interne de l'API (http://api:4000/health/live) absente")
+    fournies = set(env) | {"PATH", "HOME"}
+    lignes_utiles = "\n".join(l for l in texte_conf.splitlines() if not l.lstrip().startswith("#"))
+    manquantes = sorted(set(re.findall(r"\$\{([A-Z0-9_]+)\}", lignes_utiles)) - fournies)
+    if manquantes:
+        e.append(f"variables de config.yaml non fournies par le compose : {manquantes}")
+    if re.search(r"re_[A-Za-z0-9]{20}|password:\s*\"?(?!\$\{)[^\s\"]+", texte_conf):
+        e.append("secret en clair dans config.yaml")
+    return e
+
+
+ecarts_sup = ecarts_supervision(svc["supervision"], conf_sup, texte_conf_sup, dockerfile_sup)
+verifier(not ecarts_sup, "supervision : durcissement, réseau default seul, aucun port, sondes, alertes par variables"
+         + (f" (écarts : {ecarts_sup})" if ecarts_sup else ""))
+verifier(svc["supervision"].get("build", {}).get("context", "").replace("\\", "/").endswith("dokploy/supervision"),
+         "supervision : image construite depuis dokploy/supervision (configuration copiée, rien de monté)")
+sup_env = svc["supervision"]["environment"]
+verifier((sup_env["SUPERVISION_URL_SITE"], sup_env["SUPERVISION_URL_API"], sup_env["SUPERVISION_URL_ADMIN"], sup_env["SUPERVISION_URL_MEDIA"]) ==
+         ("https://wisal.ma", "https://api.wisal.ma", "https://admin.wisal.ma", "https://media.wisal.ma"), "supervision : adresses publiques de production")
+caddy_statique = open(os.path.join(DOK, "statique", "Caddyfile"), encoding="utf-8").read()
+verifier(re.search(r"@sante \{\s*method GET HEAD\s*path /sante\s*\}\s*respond @sante \"ok\" 200", caddy_statique) is not None,
+         "statique : sonde publique media /sante (GET/HEAD, réponse « ok »)")
+# Contrôle négatif : chaque écart doit être détecté (sinon le contrôle ci-dessus ne prouverait rien)
+import copy
+alterations = {
+    "port publié": lambda s, c: s.update(ports=[{"target": 8080, "published": "8080"}]),
+    "Traefik (dokploy-network)": lambda s, c: s["networks"].update({"dokploy-network": None}),
+    "réseau des bases": lambda s, c: s["networks"].update({"backend": None}),
+    "cap_drop retiré": lambda s, c: s.pop("cap_drop"),
+    "lecture seule retirée": lambda s, c: s.pop("read_only"),
+    "utilisateur root": lambda s, c: s.pop("user"),
+    "mot de passe SMTP en clair": lambda s, c: c["alerting"]["email"].update(password="re_FACTICE"),
+    "sonde site sans condition de certificat": lambda s, c: c["endpoints"][0].update(conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 3000"]),
+    "variable non fournie": lambda s, c: s["environment"].pop("SUPERVISION_URL_MEDIA"),
+    "accès aux secrets de la base": lambda s, c: s["environment"].update(DATABASE_URL="postgres://"),
+}
+for nom_alt, alterer in alterations.items():
+    s_alt, c_alt = copy.deepcopy(svc["supervision"]), copy.deepcopy(conf_sup)
+    alterer(s_alt, c_alt)
+    verifier(bool(ecarts_supervision(s_alt, c_alt, texte_conf_sup, dockerfile_sup)), f"contrôle négatif supervision : « {nom_alt} » détecté")
+verifier(bool(ecarts_supervision(svc["supervision"], conf_sup, texte_conf_sup, dockerfile_sup.replace("@sha256:", "@sha256:x"))),
+         "contrôle négatif supervision : image non épinglée détectée")
+
 dep = svc["sauvegarde"].get("depends_on", {})
 verifier("api" in dep and "api" in svc["statique"].get("depends_on", {}), "le volume storage est créé par l'API (propriétaire uid 1000)")
 brut = open(os.path.join(DOK, "docker-compose.yml"), encoding="utf-8").read()
@@ -229,7 +335,12 @@ rec = rendre(os.path.join(DOK, "recette", "env.exemple"))
 prod = c
 if rec:
     rs, ps = rec["services"], prod["services"]
-    for n in ("postgres", "api", "worker", "statique", "sauvegarde"):
+    sr = rs["supervision"]["environment"]
+    verifier((sr["SUPERVISION_URL_SITE"], sr["SUPERVISION_URL_API"], sr["SUPERVISION_URL_ADMIN"], sr["SUPERVISION_URL_MEDIA"]) ==
+             ("https://test.wisal.ma", "https://api-test.wisal.ma", "https://admin-test.wisal.ma", "https://media-test.wisal.ma"),
+             "recette : la supervision sonde les adresses de recette, jamais la production")
+    verifier(not ecarts_supervision(rs["supervision"], conf_sup, texte_conf_sup, dockerfile_sup), "recette : supervision durcie (mêmes contrôles)")
+    for n in ("postgres", "api", "worker", "statique", "sauvegarde", "supervision"):
         verifier(rs[n]["image"].endswith("-test") and not ps[n]["image"].endswith("-test"), f"{n} : image distincte en recette ({rs[n]['image']}), inchangée en production ({ps[n]['image']})")
     al = lambda cfg, n: (cfg[n]["networks"].get("dokploy-network") or {}).get("aliases") or []
     verifier(al(rs, "api") == ["wisal-api-test"] and al(rs, "statique") == ["wisal-statique-test"], "recette : alias wisal-api-test et wisal-statique-test")

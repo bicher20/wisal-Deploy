@@ -444,10 +444,55 @@ services:
         limits: { memory: 512M }
     logging: *logging
 
+  # ---------------------------------------------------------------- Supervision
+  # Gatus (Apache-2.0, image officielle épinglée dans supervision/Dockerfile) : sondes HTTPS du site, de l'API, de
+  # l'admin et des médias (code, temps de réponse, échéance du certificat) et de l'API par le réseau interne ;
+  # alerte e-mail (SMTP Resend) à SUPERVISION_ALERT_EMAIL. Sondes : supervision/config.yaml.
+  # Tableau de bord NON publié (pas de domaine, pas sur dokploy-network) : accès par tunnel SSH (docs/09 § 14).
+  # Limite : tourne sur le serveur qu'il surveille ; compléter par une sonde externe gratuite (docs/09 § 14).
+  supervision:
+    <<: *sans-capacites
+    build: ./supervision
+    image: wisal-supervision:dokploy${WISAL_SUFFIXE:-}
+    restart: unless-stopped
+    # Utilisateur non privilégié (nobody) ; seul le volume de l'historique et /tmp sont inscriptibles
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,uid=65534,gid=65534
+    environment:
+      # Adresses de l'instance (production : déduites de WISAL_DOMAIN ; recette : fixées dans recette/env.exemple)
+      SUPERVISION_URL_SITE: ${WEB_URL:-https://${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
+      SUPERVISION_URL_ADMIN: ${ADMIN_URL:-https://admin.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
+      SUPERVISION_URL_API: ${API_PUBLIC_URL:-https://api.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
+      SUPERVISION_URL_MEDIA: ${MEDIA_PUBLIC_URL:-https://media.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}}
+      # Destinataire(s) des alertes, séparés par des virgules ; vide = aucune alerte (sondes et tableau de bord seuls)
+      SUPERVISION_ALERT_EMAIL: ${SUPERVISION_ALERT_EMAIL:-}
+      SUPERVISION_EMAIL_FROM: ${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}
+      # Mot de passe SMTP de Resend = clé d'API (même clé que l'API, permission « Sending access »)
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      GATUS_LOG_LEVEL: INFO
+    volumes:
+      - supervision:/data
+    # default : Internet (sondes HTTPS, SMTP Resend) et service « api » du Compose (sonde interne http://api:4000).
+    # Ni backend (bases), ni dokploy-network (Traefik) : rien ne peut joindre le tableau de bord depuis l'extérieur.
+    networks: [default]
+    expose: ["8080"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits: { memory: 128M }
+    logging: *logging
+
 # Réseaux :
 # - backend : interne (pas d'accès Internet, pas de Traefik) pour PostgreSQL, Redis, OpenFGA ; API, worker et
 #   sauvegarde seulement ;
-# - default : accès Internet sortant (ClamAV, Photon, Resend, Google, CMI, stockage externe) ;
+# - default : accès Internet sortant (ClamAV, Photon, Resend, Google, CMI, stockage externe, sondes de supervision) ;
 # - dokploy-network : réseau de Dokploy où vit Traefik ; seuls api (alias wisal-api), worker et statique
 #   (alias wisal-statique) y sont branchés. Les bases n'y sont jamais.
 networks:
@@ -471,3 +516,5 @@ volumes:
   storage:
   photondata:
   sauvegardes:
+  # Historique de la supervision (SQLite, quelques Mo) ; sa perte n'efface que l'historique des sondes
+  supervision:

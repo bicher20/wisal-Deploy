@@ -221,7 +221,7 @@ Dokploy installe sur le serveur un panneau web, **Traefik** (le « portier » HT
 
 | Service Dokploy | Type | Dépôt GitHub | Contenu |
 |---|---|---|---|
-| **wisal** | Compose | `bicher20/wisal-deploy` (fichier `dokploy/docker-compose.yml`) ; l'API et le worker sont construits depuis `bicher20/wisal-backend`, branche `production` | api, worker, PostgreSQL + PostGIS, Redis, OpenFGA, ClamAV, Photon (secours, éteint par défaut), serveur de fichiers `statique` (media + tuiles), `sauvegarde` |
+| **wisal** | Compose | `bicher20/wisal-deploy` (fichier `dokploy/docker-compose.yml`) ; l'API et le worker sont construits depuis `bicher20/wisal-backend`, branche `production` | api, worker, PostgreSQL + PostGIS, Redis, OpenFGA, ClamAV, Photon (secours, éteint par défaut), serveur de fichiers `statique` (media + tuiles), `sauvegarde`, `supervision` (sondes et alertes, § 14) |
 | **wisal-front** | Application (Dockerfile) | `bicher20/wisal-front`, branche `production` | le site public |
 | **wisal-admin** | Application (Dockerfile) | `bicher20/wisal-admin`, branche `production` | le back-office |
 
@@ -460,6 +460,7 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `BACKUP_CHECK_WEEKDAY`, `BACKUP_CHECK_SUBSET`, `BACKUP_SAMPLE_FILES` | vérification d'intégrité : jour (1 = lundi … 7 = dimanche), part des données relue, fichiers restaurés pour test | | `7`, `5%`, `20` |
 | `BACKUP_RETENTION_DAYS` / `BACKUP_REMOTE_RETENTION_DAYS` | ancien format age seulement : jours avant effacement des anciennes archives sur le serveur / à l'extérieur (13.8) | | `14` / `60` |
 | `BACKUP_ALERT_EMAIL` | destinataire des alertes d'échec de sauvegarde | adresse de Marouane | `alertes@exemple.ma` |
+| `SUPERVISION_ALERT_EMAIL` | destinataire(s) des alertes de la supervision (site, API, admin ou médias injoignables, lents ou certificat proche de l'échéance), séparés par des virgules ; envoi par le SMTP de Resend avec `RESEND_API_KEY` et l'expéditeur `EMAIL_FROM` ; **vide = aucune alerte** (recette) | adresse de Marouane, de préférence une boîte **hors** `wisal.ma` (§ 14) | `alertes@exemple.ma` |
 | `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_BUCKET`, `BACKUP_S3_PREFIX`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` | stockage externe S3 compatible | console du fournisseur choisi (section 13.2) ; clé limitée à ce seul bucket | `https://s3.exemple-fournisseur.eu`, `wisal-sauvegardes`… |
 | `EMAIL_REDIRECT_TO` | **recette seulement** : tous les e-mails vers cette adresse (objet « [Recette → destinataire d'origine] ») ; **vide en production** (`wisal-doctor` le signale sinon) | votre adresse (§ 18) | vide |
 | `DEMO_DATA_ALLOWED` | **recette seulement** : autorise `seed-demo-client` (toujours refusé sur l'adresse wisal.ma) | `true` en recette | `false` |
@@ -467,7 +468,7 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `COMPOSE_PROFILES` | démarre Photon (adresses de secours) | `secours`, une fois l'index importé (section 15) ; absente sinon | (absente) |
 | `GEOCODER_PROVIDER`, `GEOCODER_LANGUAGES`, `PHOTON_VERSION`, `PHOTON_JAVA_OPTS`, `PHOTON_MEMORY_LIMIT` | réglages Photon | valeurs de `env.exemple` | |
 
-Imposées par le compose (ne pas saisir) : `NODE_ENV=production`, `DATABASE_URL`, `REDIS_URL`, `OPENFGA_API_URL`, `OPENFGA_MODEL_ID` (calculé au démarrage), `WEB_URL`, `ADMIN_URL`, `API_PUBLIC_URL`, `MEDIA_PUBLIC_URL`, `CLAMAV_HOST`, `STORAGE_*`, `TRUST_PROXY_HOPS=1`, `SITE_REVALIDATE_URL=http://wisal-front:3000/api/revalidate`, `BACKUP_STATUS_FILE=/sauvegardes/.derniere-reussite` (worker seulement : fichier témoin de la dernière sauvegarde réussie, volume `sauvegardes` monté en lecture seule, lu par l'automatisation « Contrôle des sauvegardes »).
+Imposées par le compose (ne pas saisir) : `NODE_ENV=production`, `DATABASE_URL`, `REDIS_URL`, `OPENFGA_API_URL`, `OPENFGA_MODEL_ID` (calculé au démarrage), `WEB_URL`, `ADMIN_URL`, `API_PUBLIC_URL`, `MEDIA_PUBLIC_URL`, `CLAMAV_HOST`, `STORAGE_*`, `TRUST_PROXY_HOPS=1`, `SITE_REVALIDATE_URL=http://wisal-front:3000/api/revalidate`, `BACKUP_STATUS_FILE=/sauvegardes/.derniere-reussite` (worker seulement : fichier témoin de la dernière sauvegarde réussie, volume `sauvegardes` monté en lecture seule, lu par l'automatisation « Contrôle des sauvegardes »), `SUPERVISION_URL_SITE`, `SUPERVISION_URL_API`, `SUPERVISION_URL_ADMIN`, `SUPERVISION_URL_MEDIA`, `SUPERVISION_EMAIL_FROM` (service `supervision` seulement : adresses sondées, recopiées de `WEB_URL`… ou déduites de `WISAL_DOMAIN`, et expéditeur = `EMAIL_FROM`).
 
 ### 8.2 Application « wisal-front »
 
@@ -732,9 +733,55 @@ Les dossiers horodatés `AAAAMMJJ-HHMMSS` (fichiers `.age`) déjà présents res
 ## 14. Journaux, supervision, mises à jour
 
 - **Journaux** : chaque service → onglet *Logs* (rotation 5 × 10 Mo par conteneur). *Monitoring* : mémoire et CPU.
-- **Sonde externe** recommandée (Uptime Kuma, Better Stack…) sur `https://wisal.ma` et `https://api.wisal.ma/health/live`, et alerte disque à 80 %.
+- **Supervision sur le serveur** : service `supervision` du Compose (détails ci-dessous, § 14.1 à 14.4).
+- **Sonde externe** (hors du serveur) : indispensable en complément, voir § 14.3 ; et alerte disque à 80 % (§ 14.4).
 - **Mises à jour de Dokploy** : Web Server → *Updates* → lire les notes de version → mettre à jour **après un instantané netcup**, hors heures de pointe. Une fois par mois.
 - **Système** : correctifs de sécurité automatiques ; redémarrer après les mises à jour du noyau (`sudo reboot` après instantané), un dimanche matin : tous les services redémarrent seuls.
+
+### 14.1 Service `supervision` (Gatus) — décision du 22/12/2026
+
+**Choix** : [Gatus](https://github.com/TwiN/gatus) v5.38.0 (licence Apache-2.0, comparatif dans `wisal-backend/docs/OPEN_SOURCE_REGISTER.md` § P5) : un seul binaire, **configuration en fichier versionné** dans ce dépôt (`dokploy/supervision/config.yaml`), aucune base externe. **Coût : aucun** (logiciel libre, même serveur, e-mails par le compte Resend existant). **Mémoire** : limite de 128 Mo ; environ 30 Mo annoncés par le projet (mesure réelle : § 16).
+
+**Image** : `dokploy/supervision/Dockerfile` part de l'image officielle `twinproduction/gatus:v5.38.0`, **épinglée par son digest** `sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415` (index multi-architecture, relevé le 22/12/2026 sur le registre Docker Hub), y copie `config.yaml` (Dokploy reclone le dépôt : rien n'est monté) et un `busybox` statique, lui aussi épinglé par digest, pour la seule sonde de santé du conteneur. Le service tourne **sans root** (utilisateur 65534), en lecture seule, sans capacité Linux, sur le seul réseau `default` (Internet et service `api` du Compose ; ni les bases, ni Traefik). **Mise à jour** : relever la nouvelle version sur https://github.com/TwiN/gatus/releases, lire les notes, remplacer tag et digest (`docker buildx imagetools inspect twinproduction/gatus:vX.Y.Z` ou l'onglet *Tags* de Docker Hub) dans le Dockerfile, PR (la CI construit et lance l'image : `tests/tester-supervision.sh`), puis Deploy.
+
+**Sondes** (toutes les minutes) :
+
+| Sonde | Adresse | Conditions |
+|---|---|---|
+| site | `https://wisal.ma` | code 200, < 3 s, certificat valable > 10 jours |
+| api | `https://api.wisal.ma/health/live` | code 200, < 1,5 s, certificat > 10 jours |
+| admin | `https://admin.wisal.ma` (redirection vers la connexion suivie) | code 200, < 3 s, certificat > 10 jours |
+| media | `https://media.wisal.ma/sante` (route fixe du serveur `statique`, réponse « ok ») | code 200, corps « ok », < 1,5 s, certificat > 10 jours |
+| api-interne | `http://api:4000/health/live` (réseau interne du Compose, sans Traefik) | code 200, < 1 s |
+
+Lecture : **api rouge et api-interne verte** = problème de Traefik, de DNS ou de certificat ; **les deux rouges** = l'API elle-même (Dokploy → Compose → *Logs* du service `api`). En recette, les mêmes sondes visent `test.`, `api-test.`, `admin-test.` et `media-test.wisal.ma` (adresses de `dokploy/recette/env.exemple`). Le seuil de 10 jours sur le certificat laisse le temps d'agir : Traefik renouvelle 30 jours avant l'échéance.
+
+**Historique** : SQLite sur le volume nommé `supervision` (quelques Mo : 100 derniers résultats et 50 événements par sonde, disponibilité 24 h / 7 j / 30 j), conservé aux redéploiements. Le stockage en mémoire a été écarté : chaque Deploy du Compose effacerait l'historique et les taux de disponibilité. Perdre ce volume n'a aucune conséquence sur Wisal (il n'est pas sauvegardé).
+
+**Alertes** : par e-mail, via le SMTP de Resend (`smtp.resend.com:465`, utilisateur `resend`, mot de passe = `RESEND_API_KEY`, expéditeur = `EMAIL_FROM`), à `SUPERVISION_ALERT_EMAIL`, après **3 échecs consécutifs** (3 minutes), puis un message « resolved » après 2 succès. Les messages de Gatus sont en anglais (« Alert triggered » / « Alert resolved ») avec le nom de la sonde et les conditions en échec. Identifiants uniquement par variables (`${…}` remplacées au démarrage, jamais écrites dans `config.yaml`). `SUPERVISION_ALERT_EMAIL` vide : Gatus ignore l'alerte (journal « Ignoring provider=email »), les sondes continuent. Choisir de préférence une boîte **hors `wisal.ma`** (si le domaine ou Resend tombe, l'alerte doit encore arriver ailleurs) et noter qu'une panne de Resend empêche aussi ces alertes : d'où la sonde externe du § 14.3.
+
+### 14.2 Consulter le tableau de bord (tunnel SSH, non publié)
+
+Le tableau de bord **n'est pas exposé sur Internet** : pas de domaine, pas de port publié, pas sur le réseau de Traefik. Pour le consulter depuis votre ordinateur :
+
+```bash
+# 1. Sur le serveur (ssh wisal@IP_DU_SERVEUR) : adresse du conteneur sur le réseau du Compose
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker ps -qf name=supervision | head -n 1)"
+# 2. Sur votre ordinateur, laisser tourner (remplacer ADRESSE par la réponse ci-dessus), puis ouvrir http://localhost:8080
+ssh -N -L 8080:ADRESSE:8080 wisal@IP_DU_SERVEUR
+```
+
+L'adresse change à chaque redéploiement : refaire l'étape 1. Si la recette tourne aussi, `docker ps -f name=supervision` liste deux conteneurs : prendre celui du projet voulu. **Publier un jour `statut.wisal.ma`** (page d'état) : brancher le service sur `dokploy-network` avec un alias `wisal-supervision`, ajouter un routeur ``Host(`statut.wisal.ma`)`` dans `traefik/wisal.yml` avec `wisal-securite`, `wisal-noindex` et **`wisal-admin-ip`** restreint à vos adresses (sinon tout Internet voit l'état et les temps de réponse), plus l'enregistrement DNS ; mettre à jour `tests/verifier-config.py` (il refuse aujourd'hui `dokploy-network` pour ce service).
+
+### 14.3 Limites d'une sonde sur le même serveur, et sonde externe gratuite
+
+Gatus tourne **sur le serveur qu'il surveille**. Il ne voit donc pas : une **panne complète** du serveur (arrêt, noyau, disque plein qui bloque Docker, incident netcup) — il tombe avec le reste et ne peut rien envoyer ; une **coupure réseau** du centre de données ou un problème de **DNS public / Cloudflare** — il joint le serveur par l'intérieur (même machine) et peut répondre « tout va bien » alors que personne d'autre n'y accède ; le **pare-feu netcup** (SCP) mal réglé ; une panne de **Resend** (pas d'alerte). Il reste utile pour la lenteur, une API arrêtée, un conteneur qui redémarre en boucle, un certificat qui ne se renouvelle pas.
+
+**Complément gratuit, hors du serveur (à mettre en place à J0)** : un service de sonde hébergé avec une offre gratuite (par exemple [Better Stack Uptime](https://betterstack.com/uptime) ou [UptimeRobot](https://uptimerobot.com) ; **vérifier à l'inscription** que l'offre gratuite autorise un site commercial et envoie des e-mails) avec deux sondes HTTPS toutes les 3 à 5 minutes : `https://wisal.ma` et `https://api.wisal.ma/health/live`, alerte vers la même adresse que `SUPERVISION_ALERT_EMAIL`. Aucune installation, aucun secret Wisal à confier. Les deux se complètent : la sonde externe détecte « Wisal injoignable depuis Internet », Gatus indique quel maillon est en cause.
+
+### 14.4 Disque
+
+Gatus ne mesure pas le disque. `wisal-doctor` (§ 20) contrôle l'occupation du disque **quand on le lance**, sans alerte automatique : l'alerte disque à 80 % reste à mettre en place (point ouvert de la recette, § 17).
 
 ## 15. Carte de secours et Photon (facultatif, par l'intégrateur)
 
@@ -756,6 +803,10 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 7. La limite de débit du site (50/s, pointes 150) ne gêne pas une navigation normale (sinon augmenter `average`/`burst` dans `wisal.yml`).
 8. Mesures réelles de mémoire (`docker stats`) pour ajuster les limites.
 9. La construction de l'API depuis le dépôt privé (`context: https://github.com/bicher20/wisal-backend.git#production` + secret `GIT_AUTH_TOKEN`) réussit dans Dokploy (onglet *Deployments* du Compose : la ligne `load git source` doit aboutir). En cas de refus d'authentification : vérifier `WISAL_GITHUB_TOKEN` (expiré ? accès à `wisal-backend` ? *Contents : Read-only*), puis la version de Docker du serveur (BuildKit ≥ 0.13). Contournement provisoire : dans Dokploy, faire pointer le Compose sur un fichier où `build.context` est un dossier cloné sur le serveur (`/opt/wisal/wisal-backend`, mis sur la branche `production`), à signaler à l'équipe.
+10. **Supervision** (validée hors serveur : image construite et lancée avec le même durcissement par la CI, `tests/tester-supervision.sh`) : le service `supervision` est *healthy* ; depuis le tableau de bord (tunnel, § 14.2), les 5 sondes sont vertes. Les sondes HTTPS passent par l'adresse publique **depuis le serveur lui-même** : si elles échouent toutes (délai dépassé) alors que le site répond depuis l'extérieur, le retour vers sa propre IP publique (« hairpin ») est bloqué ; la sonde interne `api-interne` reste alors seule valable, à signaler à l'équipe.
+11. Si la liste d'IP de l'admin (`wisal-admin-ip`) est restreinte, la sonde `admin` reçoit 403 : ajouter l'adresse sous laquelle Traefik voit le serveur (lue dans le journal d'accès de Traefik ou testée avec `curl -sI https://admin.wisal.ma` depuis le serveur) ou accepter cette sonde en rouge.
+12. Alerte de bout en bout : arrêter le service `api` (Dokploy → Compose → *Stop* sur `api`, hors heures de pointe) ; un e-mail « api: Alert triggered » doit arriver à `SUPERVISION_ALERT_EMAIL` en 3 à 4 minutes (sinon : journal du service `supervision`, ligne `configuredProviders=[email]` au démarrage, et quota Resend), puis « Alert resolved » après le redémarrage.
+13. Mémoire réelle du service `supervision` (`docker stats`), à comparer à la limite de 128 Mo.
 
 ## 17. Recette (cocher avant la mise en ligne)
 
@@ -773,7 +824,8 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 - [ ] Vérifications J0 1 à 22 passées (SSL Labs A/A+, Resend, carte Google, CMI test, sauvegarde externe, restauration)
 - [ ] Restriction IP ajoutée à la clé Google « serveur »
 - [ ] Mot de passe des sauvegardes (`BACKUP_RESTIC_PASSWORD`) en 2 copies hors ligne ; `wisal-sauvegarde --verifier` réussi ; sauvegarde du panneau Dokploy configurée (si S3)
-- [ ] Sonde externe et alerte disque
+- [ ] Supervision : service `supervision` *healthy*, 5 sondes vertes (tableau de bord par tunnel SSH, § 14.2), `SUPERVISION_ALERT_EMAIL` renseignée et alerte de test reçue puis résolue (§ 16 n° 12)
+- [ ] Sonde externe (hors du serveur, § 14.3) et alerte disque
 - [ ] Déclaration CNDP (transfert vers l'Allemagne) ; pages légales validées par le conseil (bandeau « version provisoire » retiré)
 - [ ] Paiement CMI passé en production (section 8.6) : paiement réel puis remboursement
 - [ ] Durée de conservation du journal des e-mails validée par le conseil (Paramètres → `emails.retentionMonths`, 12 mois par défaut)
@@ -795,6 +847,7 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 | Accès | public | **Cloudflare Access** sur test. et admin-test. ; api-test. et media-test. publics (appelés par le navigateur) |
 | Connexion Google | active | désactivée (`GOOGLE_CLIENT_ID` vide) |
 | Sauvegardes | `/srv/wisal/externe/wisal-restic`, 7/4/6 | `/srv/wisal/externe/recette/wisal-restic`, 3/2/1 |
+| Supervision (§ 14) | sondes de wisal.ma, api., admin., media. ; alertes à `SUPERVISION_ALERT_EMAIL` | sondes des adresses `-test` ; **aucune alerte** (`SUPERVISION_ALERT_EMAIL` vide) |
 
 **Pourquoi des noms à un seul niveau** (`api-test.wisal.ma` et non `api.test.wisal.ma`) : le certificat gratuit de Cloudflare couvre `*.wisal.ma`, pas `*.test.wisal.ma`. **Pourquoi l'API de recette reste publique** : le navigateur l'appelle depuis test.wisal.ma ; une page protégée par Access ne peut pas appeler une API protégée par Access sans session ouverte sur chaque nom. Elle ne contient que des données d'exemple, et un inconnu ne peut pas activer de compte : les codes de confirmation partent tous vers `EMAIL_REDIRECT_TO`.
 
