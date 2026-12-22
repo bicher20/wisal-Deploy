@@ -153,3 +153,7 @@ shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh tests/*.sh maps/*.sh secours-
 - Sécurité du serveur : [docs/securite-serveur.md](docs/securite-serveur.md) ; sécurité applicative : `wisal-backend/docs/securite.md`
 - Décisions du projet : `wisal-backend/docs/00-decisions.md`
 - Règles pour les contributeurs (humains et IA) : [AGENTS.md](AGENTS.md)
+
+## Tester Wisal en local sur Windows (sans droits administrateur)
+
+Voir [local/LISEZ-MOI.md](local/LISEZ-MOI.md) : double-clic sur `local/Wisal-installer.cmd`, puis `Wisal-demarrer.cmd` → http://localhost:3000 (site), http://localhost:3200 (admin).
