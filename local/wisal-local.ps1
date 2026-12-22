@@ -86,10 +86,28 @@ function Telecharger([string]$url, [string]$fichier) {
   return $dest
 }
 
+function Decompresser([string]$zip, [string]$dest) {
+  # tar.exe (intégré à Windows 10 1803+) : plus rapide et plus fiable que Expand-Archive sur les grosses archives
+  Nouveau-Dossier $dest
+  $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+  if (Test-Path $tar) {
+    Natif { & $tar -xf $zip -C $dest }
+    if ($LASTEXITCODE -eq 0) { return }
+    Info "tar a échoué (code $LASTEXITCODE), nouvel essai avec .NET"
+    Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue; Nouveau-Dossier $dest
+  }
+  try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+  } catch {
+    Echec "décompression impossible : $zip`n$($_.Exception.Message)`nSi un antivirus bloque le fichier, réessayez ; sinon supprimez $zip pour le retélécharger."
+  }
+}
+
 function Extraire([string]$zip, [string]$vers) {
   $tmp = Join-Path $Telech ('x-' + [IO.Path]::GetFileNameWithoutExtension($zip))
   if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-  Expand-Archive -Path $zip -DestinationPath $tmp -Force
+  Decompresser $zip $tmp
   # Si l'archive contient un seul dossier racine, on prend son contenu
   $enfants = @(Get-ChildItem $tmp)
   $source = $tmp
@@ -148,7 +166,7 @@ function Installer-Outils {
     $zip = Telecharger $a.browser_download_url $a.name
     $dest = Join-Path $Outils 'git'
     if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-    Expand-Archive -Path $zip -DestinationPath $dest -Force    # MinGit n'a pas de dossier racine
+    Decompresser $zip $dest    # MinGit n'a pas de dossier racine
   }
   Ok 'Git'
 
@@ -158,7 +176,7 @@ function Installer-Outils {
     $zip = Telecharger $a.browser_download_url $a.name
     $dest = Join-Path $Outils 'gh'
     if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-    Expand-Archive -Path $zip -DestinationPath $dest -Force
+    Decompresser $zip $dest
   }
   Ok 'GitHub CLI'
 
@@ -187,7 +205,7 @@ function Installer-Outils {
     $zip = Telecharger "https://download.osgeo.org/postgis/windows/pg16/$nom" $nom
     $tmp = Join-Path $Telech 'x-postgis'
     if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-    Expand-Archive -Path $zip -DestinationPath $tmp -Force
+    Decompresser $zip $tmp
     $src = $tmp
     $enfants = @(Get-ChildItem $tmp)
     if ($enfants.Count -eq 1 -and $enfants[0].PSIsContainer) { $src = $enfants[0].FullName }
@@ -221,7 +239,7 @@ function Installer-Outils {
     $zip = Telecharger $a.browser_download_url $a.name
     $dest = Join-Path $Outils 'openfga'
     if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-    Expand-Archive -Path $zip -DestinationPath $dest -Force
+    Decompresser $zip $dest
   }
   Ok 'OpenFGA'
   Ajouter-Chemins

@@ -50,6 +50,8 @@ motdepasse() {
 
 POSTGRES_PASSWORD=$(hex32); REDIS_PASSWORD=$(hex32); OPENFGA_PRESHARED_KEY=$(hex32)
 JWT_SECRET=$(hex32); TOKEN_PEPPER=$(hex32); API_INTERNAL_TOKEN=$(hex32); REVALIDATE_TOKEN=$(hex32)
+# Mesure d'audience (Umami) : rôle de sa base, secret de l'application, compte administrateur (docs/09 § 22)
+UMAMI_DB_PASSWORD=$(hex32); UMAMI_APP_SECRET=$(hex32); UMAMI_ADMIN_PASSWORD=$(hex32)
 BACKUP_RESTIC_PASSWORD=$(motdepasse)
 
 if [[ $INSTANCE == recette ]]; then
@@ -81,6 +83,9 @@ JWT_SECRET=$JWT_SECRET
 TOKEN_PEPPER=$TOKEN_PEPPER
 API_INTERNAL_TOKEN=$API_INTERNAL_TOKEN
 REVALIDATE_TOKEN=$REVALIDATE_TOKEN
+UMAMI_DB_PASSWORD=$UMAMI_DB_PASSWORD
+UMAMI_APP_SECRET=$UMAMI_APP_SECRET
+UMAMI_ADMIN_PASSWORD=$UMAMI_ADMIN_PASSWORD
 BACKUP_RESTIC_PASSWORD=$BACKUP_RESTIC_PASSWORD
 
 # ------------------------------------------------------------------------------------------------------
@@ -92,6 +97,7 @@ REVALIDATE_TOKEN=$REVALIDATE_TOKEN
 # ------------------------------------------------------------------------------------------------------
 # À NE JAMAIS CHANGER après la mise en ligne (sauf fuite) : TOKEN_PEPPER (invalide sessions, codes et 2FA de
 # l'équipe), POSTGRES_PASSWORD (la base garde l'ancien), BACKUP_RESTIC_PASSWORD (docs/09 § 13.6).
+# UMAMI_ADMIN_PASSWORD : aussi le mot de passe de connexion à stats.<domaine> (utilisateur admin).
 # Changer JWT_SECRET déconnecte tout le monde (sans autre effet).
 # ------------------------------------------------------------------------------------------------------
 
@@ -102,6 +108,7 @@ REVALIDATE_TOKEN=$REVALIDATE_TOKEN
 # RESEND_API_KEY         Resend → API Keys → Create API Key : permission « Sending access », domaine mail.wisal.ma
 # RESEND_WEBHOOK_SECRET  Resend → Webhooks → Add endpoint : https://$([[ $INSTANCE == recette ]] && echo api-test || echo api).wisal.ma/api/webhooks/resend,
 #                        événements email.* → ouvrir l'endpoint → « Signing secret » (whsec_…)
+# UMAMI_IMAGE            sur le serveur : bash scripts/epingler-umami.sh → ligne UMAMI_IMAGE=…@sha256:… (docs/09 § 22)
 # WISAL_GITHUB_TOKEN     GitHub → Settings → Developer settings → Fine-grained tokens : dépôt wisal-backend seulement,
 #                        Contents : Read-only, expiration 1 an (docs/09 § 6) ; même jeton en production et en recette
 EOF
@@ -121,6 +128,7 @@ cat <<'EOF'
 # CMI_CLIENT_ID          contrat CMI du client (magasin dédié à wisal.ma) ; vides = paiement par carte désactivé
 # CMI_STORE_KEY          d'abord les identifiants de TEST (CMI_TEST_MODE=true), production après validation (docs/09 § 8.6)
 # BACKUP_ALERT_EMAIL     votre adresse : alerte si une sauvegarde échoue
+# GOOGLE_SEARCH_CONSOLE_CREDENTIALS  clé JSON du compte de service Search Console (lecture seule), docs/09 § 22.3
 EOF
 fi
 cat <<'EOF'
