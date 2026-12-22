@@ -1,0 +1,18 @@
+# Détection de secrets (gitleaks, CI .github/workflows/securite.yml). Règles par défaut de gitleaks, plus des
+# exceptions limitées à la règle générique « generic-api-key » : les règles spécifiques (GitHub, AWS, Google,
+# Resend, age, clés privées…) restent actives partout, tests compris.
+# Revue du 22/12/2026 : les 4 signalements de l'historique complet étaient tous des faux positifs listés ci-dessous.
+title = "wisal-deploy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Jetons et mots de passe factices des scripts de test"
+targetRules = ["generic-api-key"]
+paths = ['''^tests/''']
+
+[[allowlists]]
+description = "Valeurs d'exemple explicitement factices (*.exemple, documentation)"
+targetRules = ["generic-api-key"]
+regexes = ['''(?i)(FACTICE|remplacer|mauvais-mot-de-passe-de-test)''']

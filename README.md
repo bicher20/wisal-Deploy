@@ -11,7 +11,11 @@ vérification, le guide de mise en ligne, et la liste des **versions déployées
 | `bicher20/wisal-admin` | back-office (code, Dockerfile) |
 | **`bicher20/wisal-deploy`** (ici) | serveur, déploiement, sauvegardes, versions en ligne |
 
-Propriété : ALL MEDICAL SARL AU — dépôt privé, voir [LICENSE](LICENSE).
+Propriété : ALL MEDICAL SARL AU, voir [LICENSE](LICENSE). Les quatre dépôts sont **publics** (décision du 22/12/2026,
+`wisal-backend/docs/00-decisions.md`) : rien de secret ne doit y entrer (valeurs `FACTICE` dans les `*.exemple`) ; la
+CI `securite.yml` cherche les secrets dans tout l'historique (gitleaks, exceptions justifiées dans `.gitleaks.toml`).
+Conséquence pour le runner auto-hébergé (§ 19 du guide) : son script refuse les dépôts publics, la CI tourne donc sur
+les machines GitHub, gratuites pour un dépôt public.
 
 ## En bref, pour un non-spécialiste
 
