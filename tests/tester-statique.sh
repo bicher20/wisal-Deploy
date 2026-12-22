@@ -22,7 +22,9 @@ ln -s morocco-20261201.pmtiles "$T/maps/current.pmtiles"
 echo '{}' > "$T/maps/style.json"; echo x > "$T/maps/travail.tmp"
 echo "partiel" > "$T/storage/public/immo/a.webp.tmp-12-1700000000000"
 python3 -c "import json; print(json.dumps({'version': 8, 'layers': [{'id': f'couche-{i}', 'type': 'line'} for i in range(200)]}))" > "$T/maps/style-20261201.json"
-sed -e "s#/srv/storage/public#$T/storage/public#" -e "s#/srv/maps#$T/maps#" \
+# Git Bash sous Windows (poste sans Docker ni droits administrateur, caddy.exe portable) : chemins au format C:/…
+RT="$T"; if command -v cygpath >/dev/null 2>&1; then RT="$(cygpath -m "$T")"; fi
+sed -e "s#/srv/storage/public#$RT/storage/public#" -e "s#/srv/maps#$RT/maps#" \
     -e 's#^:8080 {#:18080 {#' -e 's#^:8081 {#:18081 {#' -e 's#^:8082 {#:18082 {#' \
     "$ICI/../dokploy/statique/Caddyfile" > "$T/Caddyfile"
 WISAL_DOMAIN=wisal.ma "$CADDY" validate --config "$T/Caddyfile" --adapter caddyfile >/dev/null 2>&1 && ok "Caddyfile valide" || ko "Caddyfile invalide"

@@ -67,8 +67,11 @@ jobs:
           python3 -c "import yaml" 2>/dev/null || pip install --quiet pyyaml
           command -v shellcheck >/dev/null
 
+      # verifier-config.py compare aussi le rendu sans Docker (repli des postes sans droits administrateur) à docker compose config
       - name: Compose et routage Traefik
-        run: python3 tests/verifier-config.py
+        run: |
+          python3 tests/tester-compose-sans-docker.py
+          python3 tests/verifier-config.py
       - name: Cohérence avec le contrat d'environnement de l'API (version de versions.env)
         run: |
           python3 tests/verifier-env-api.py --applis .applis
