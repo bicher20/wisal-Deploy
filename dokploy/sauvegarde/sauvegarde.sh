@@ -2,7 +2,7 @@
 # Sauvegarde de Wisal (service « sauvegarde » du compose Dokploy) — sauvegardes INCRÉMENTALES et DÉDUPLIQUÉES (restic).
 #
 # Chaque nuit :
-#  1. vidage cohérent des bases PostgreSQL « wisal » et « openfga » (pg_dump, format personnalisé, sans compression :
+#  1. vidage cohérent des bases PostgreSQL « wisal », « openfga » et « umami » (mesure d'audience) (pg_dump, format personnalisé, sans compression :
 #    restic compresse et déduplique mieux un flux non compressé), vérifié par pg_restore --list ;
 #  2. UNE photographie (« snapshot ») restic contenant ces vidages et les fichiers (volume storage) SANS ce qui se
 #    régénère ou ne sert plus : vignettes *-sm.webp, écritures interrompues *.tmp-*, dossier quarantaine/.
@@ -27,7 +27,7 @@ umask 077
 RACINE="${SAUVEGARDE_RACINE:-/sauvegardes}"
 STOCKAGE="${SAUVEGARDE_STOCKAGE:-/donnees/storage}"
 EXTERNE="${SAUVEGARDE_EXTERNE:-/externe}"
-BASES="${SAUVEGARDE_BASES:-wisal openfga}"
+BASES="${SAUVEGARDE_BASES:-wisal openfga umami}"
 GARDE_J="${BACKUP_KEEP_DAILY:-7}"
 GARDE_S="${BACKUP_KEEP_WEEKLY:-4}"
 GARDE_M="${BACKUP_KEEP_MONTHLY:-6}"

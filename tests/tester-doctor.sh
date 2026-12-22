@@ -113,7 +113,8 @@ SECRETS=(JWTsecretValeur0123456789abcdef0123456789abcdef PEPPERvaleur0123456789a
          INTERNEvaleur0123456789abcdef0123456789abcdef0 REVALvaleur0123456789abcdef0123456789abcdef01
          FGAvaleur0123456789abcdef0123456789abcdef0123 re_ResendCleSecrete0123456789 whsec_U2VjcmV0V2ViaG9va1Jlc2VuZDAxMjM0NTY3
          ResticMotDePasse0123456789abcdefghij AIzaSyCleServeurGoogle0123456789abcdefgh CmiStoreKeySecrete987
-         PostgresMdp0123456789abcdef RedisMdp0123456789abcdef)
+         PostgresMdp0123456789abcdef RedisMdp0123456789abcdef UmamiAdminMdp0123456789abcdef0123456789
+         '{"type":"service_account","client_email":"x@y.iam.gserviceaccount.com","private_key":"CLEGOOGLESECRETE0123"}')
 
 rep() { local f; f="$D/http/$(cle "$1")"; shift; printf '%s\n' "$@" >"$f"; }
 fixtures() {  # fixtures DOSSIER production|recette
@@ -121,9 +122,12 @@ fixtures() {  # fixtures DOSSIER production|recette
   mkdir -p "$D"/{dns,http,tls,ports,sys,docker}
   local site api admin media noms_gris noms_orange
   if [[ $inst == recette ]]; then site=test.$d; api=api-test.$d; admin=admin-test.$d; media=media-test.$d
-    noms_gris="$api $media"; noms_orange="$site $admin deploy.$d"
+    noms_gris="$api $media"; noms_orange="$site $admin deploy.$d stats-test.$d"
   else site=$d; api=api.$d; admin=admin.$d; media=media.$d
-    noms_gris="$d www.$d $api $admin $media tiles.$d"; noms_orange="deploy.$d"; fi
+    noms_gris="$d www.$d $api $admin $media tiles.$d"; noms_orange="deploy.$d stats.$d"; fi
+  local stats=stats.$d; [[ $inst == recette ]] && stats=stats-test.$d
+  rep "POST https://$stats/api/send" 403 ""
+  rep "POST https://$api/api/stats/collect" 204 ""
   for n in $noms_gris; do echo "$IP" >"$D/dns/A_$n"; done
   for n in $noms_orange; do echo "$CF" >"$D/dns/A_$n"; done
   echo '0 issue "letsencrypt.org"' >"$D/dns/CAA_$d"
@@ -155,13 +159,16 @@ fixtures() {  # fixtures DOSSIER production|recette
   : >"$D/sys/port_panneau"; echo 42 >"$D/sys/disque"; echo 12 >"$D/sys/disque_externe"; echo monte >"$D/sys/nfs"
   echo 0 >"$D/sys/maj_securite"; echo enabled >"$D/sys/unattended"; echo non >"$D/sys/reboot"; echo active >"$D/sys/ufw"; echo active >"$D/sys/fail2ban"
   echo "wisal-$inst-k2x9" >"$D/docker/projet"
-  for s in postgres redis openfga clamav api worker statique sauvegarde supervision; do echo healthy >"$D/docker/etat_$s"; done
+  for s in postgres redis openfga clamav api worker statique sauvegarde supervision umami; do echo healthy >"$D/docker/etat_$s"; done
+  echo 'ghcr.io/umami-software/umami:3.5.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' >"$D/docker/image_umami"
+  echo '{"ok":true}' >"$D/docker/exec_umami_heartbeat"
   local suf=""; [[ $inst == recette ]] && suf=-test
   echo 1/1 >"$D/docker/repliques_wisal-front$suf"; echo 1/1 >"$D/docker/repliques_wisal-admin$suf"
   {
     echo "NODE_ENV=production"; echo "JWT_SECRET=${SECRETS[0]}"; echo "TOKEN_PEPPER=${SECRETS[1]}"; echo "API_INTERNAL_TOKEN=${SECRETS[2]}"
     echo "REVALIDATE_TOKEN=${SECRETS[3]}"; echo "OPENFGA_API_TOKEN=${SECRETS[4]}"; echo "RESEND_API_KEY=${SECRETS[5]}"; echo "RESEND_WEBHOOK_SECRET=${SECRETS[6]}"
     echo "DATABASE_URL=postgres://wisal:${SECRETS[10]}@postgres:5432/wisal"; echo "REDIS_URL=redis://:${SECRETS[11]}@redis:6379"
+    echo "UMAMI_URL=http://umami:3000"; echo "UMAMI_USERNAME=admin"; echo "UMAMI_PASSWORD=${SECRETS[12]}"; echo "GOOGLE_SEARCH_CONSOLE_CREDENTIALS=${SECRETS[13]}"
     echo "CLAMAV_HOST=clamav"; echo "EMAIL_FROM=Wisal <noreply@mail.wisal.ma>"; echo "WEB_URL=https://$site"; echo "API_PUBLIC_URL=https://$api"; echo "MEDIA_PUBLIC_URL=https://$media"
     echo "GOOGLE_PLACES_API_KEY=${SECRETS[8]}"; echo "GOOGLE_MAPS_BROWSER_KEY=AIzaNavigateur"
     echo "CMI_CLIENT_ID=600000001"; echo "CMI_STORE_KEY=${SECRETS[9]}"; echo "CMI_TEST_MODE=true"; echo "CMI_GATEWAY_URL=https://testpayment.cmi.co.ma/fim/est3Dgate"; echo "CMI_CALLBACK_RESPONSE=POSTAUTH"
@@ -222,6 +229,12 @@ lancer "$TMP/av"
 cp -R "$TMP/vert" "$TMP/sans-ready"; echo 404 >"$TMP/sans-ready/http/$(cle 'GET https://api.wisal.ma/health/ready')"
 lancer "$TMP/sans-ready"
 [[ $CODE == 0 ]] && grep -q 'WISAL PRÊT' <<<"$SORTIE" && grep -q 'antérieure au 22/12/2026' <<<"$SORTIE"; verifier $? "API sans /health/ready (version antérieure) : information, toujours prêt"
+
+echo "Mesure d'audience : conseils"
+cp -R "$TMP/vert" "$TMP/umami"; echo 'ghcr.io/umami-software/umami:3.5.1' >"$TMP/umami/docker/image_umami"; sed -i '/^GOOGLE_SEARCH_CONSOLE_CREDENTIALS=/d' "$TMP/umami/docker/env_api"
+lancer "$TMP/umami"
+[[ $CODE == 0 ]] && grep -q 'Image Umami non épinglée' <<<"$SORTIE" && grep -q 'onglet Référencement non connecté' <<<"$SORTIE"; verifier $? "image Umami non épinglée et Search Console absente : ⚠ / ℹ sans bloquer"
+grep -q 'Umami (mesure d.audience) répond' <<<"$(NO_COLOR=1 bash "$DOCTOR" --simulation "$TMP/vert" 2>&1 </dev/null)"; verifier $? "installation verte : Umami contrôlé"
 
 echo "Pannes (une à la fois)"
 # cas NOM ATTENDU [--options] -- COMMANDES (exécutées dans la copie des fixtures)
@@ -311,6 +324,13 @@ cas "Disque plein" "Disque plein à 93 %" -- "echo 93 > sys/disque"
 cas "Mises à jour auto coupées" "Mises à jour de sécurité automatiques désactivées" -- "echo disabled > sys/unattended"
 cas "ufw coupé" "Pare-feu ufw inactif" -- "echo inactive > sys/ufw"
 cas "fail2ban coupé" "fail2ban inactif" -- "echo inactive > sys/fail2ban"
+cas "Umami arrêté" "Service umami : unhealthy" -- "echo unhealthy > docker/etat_umami"
+cas "Umami muet" "Umami (mesure d'audience) ne répond pas" -- "rm docker/exec_umami_heartbeat"
+cas "Collecte Umami publique" "Collecte directe d'Umami ouverte au public" -- "echo 200 > $(H 'POST https://stats.wisal.ma/api/send')"
+cas "Collecte de l'API absente" "Collecte de la mesure d'audience indisponible" -- "echo 404 > $(H 'POST https://api.wisal.ma/api/stats/collect')"
+cas "Tableau Umami sans Access" "Cloudflare Access n'est pas actif sur stats.wisal.ma" -- "echo 200 > $(H 'GET https://stats.wisal.ma/')"
+cas "Tableau Umami en DNS only" "stats.wisal.ma n'est pas « Proxied »" -- "echo 203.0.113.10 > dns/A_stats.wisal.ma"
+cas "Lecture des statistiques impossible" "Ni UMAMI_ADMIN_PASSWORD ni UMAMI_API_KEY" -- "sed -i '/^UMAMI_PASSWORD=/d' docker/env_api"
 cas "Recette : e-mails non redirigés" "Recette : EMAIL_REDIRECT_TO vide" --recette -- "sed -i 's/^EMAIL_REDIRECT_TO=.*/EMAIL_REDIRECT_TO=/' docker/env_api"
 cas "Recette : adresse de redirection d'exemple" "EMAIL_REDIRECT_TO contient encore l'adresse d'exemple" --recette -- "sed -i 's/^EMAIL_REDIRECT_TO=.*/EMAIL_REDIRECT_TO=recette@exemple.ma/' docker/env_api"
 cas "Recette : CMI en production" "La recette est en mode PRODUCTION CMI" --recette -- "sed -i 's/^CMI_TEST_MODE=.*/CMI_TEST_MODE=false/; s#^CMI_GATEWAY_URL=.*#CMI_GATEWAY_URL=https://attijari-payment.cmi.co.ma/fim/est3Dgate#' docker/env_api"

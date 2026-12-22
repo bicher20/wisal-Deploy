@@ -15,7 +15,7 @@ mise à jour de restic) : **`docs/09-deploiement.md` section 13**. Ce fichier co
    par Marouane, **2 copies hors ligne**. Écart avec age, assumé et à confirmer : le serveur peut relire l'historique
    (≤ 6 mois) s'il est compromis ; aucun outil dédupliquant ne chiffre avec une clé publique seule (bupstash en bêta,
    Duplicacy payant). Tableau des menaces : docs/09 § 13.0.
-4. **Contenu d'une photographie** : `pg_dump -Fc -Z0` des bases wisal et openfga (cohérent, non compressé pour que restic
+4. **Contenu d'une photographie** : `pg_dump -Fc -Z0` des bases wisal, openfga et umami (mesure d’audience) (cohérent, non compressé pour que restic
    déduplique et compresse en zstd) + volume storage sans `*-sm.webp`, `*.tmp-*`, `quarantaine/`.
 5. **Rotation GFS** 7 quotidiennes / 4 hebdomadaires / 6 mensuelles (`BACKUP_KEEP_*`), `forget --prune` chaque nuit,
    regroupement par hôte fixe « wisal » + étiquette « nocturne » (indépendant du nom du conteneur, qui change à chaque
