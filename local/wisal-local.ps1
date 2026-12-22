@@ -312,8 +312,14 @@ function Demarrer-Services {
   Titre 'Services (PostgreSQL, Redis, OpenFGA)'
   Nouveau-Dossier $Journaux
   if (Port-Libre $PortPg) {
-    Natif { & pg_ctl.exe -D $PgDonnees -l (Join-Path $Journaux 'postgres.log') -o "-p $PortPg -c listen_addresses=127.0.0.1" -w start | Out-Null }
-    Verifier-Code 'Démarrage de PostgreSQL'
+    # Pas de « | Out-Null » ni de redirection : PostgreSQL hériterait du tuyau et le garderait ouvert tant qu'il tourne,
+    # et PowerShell attendrait indéfiniment (blocage constaté le 22/12/2026). Start-Process sans redirection ne
+    # transmet aucun descripteur ; on n'attend que pg_ctl (-w : il rend la main quand la base accepte les connexions).
+    $pgctl = Start-Process -FilePath (Join-Path $Outils 'pgsql\bin\pg_ctl.exe') -WindowStyle Hidden -PassThru -ArgumentList @(
+      '-D', "`"$PgDonnees`"", '-l', "`"$(Join-Path $Journaux 'postgres.log')`"", '-o', "`"-p $PortPg -c listen_addresses=127.0.0.1`"", '-w', 'start')
+    $null = $pgctl.Handle   # sans cette lecture, PowerShell 5.1 peut perdre le code de sortie
+    $pgctl.WaitForExit()
+    if ($pgctl.ExitCode -ne 0) { Echec "Démarrage de PostgreSQL (code $($pgctl.ExitCode)). Voir $(Join-Path $Journaux 'postgres.log')" }
   }
   Ok "PostgreSQL (port $PortPg)"
   if (Port-Libre $PortRedis) {
@@ -430,8 +436,13 @@ function Arreter-Tout {
   if (Test-Path $FichierPid) {
     foreach ($l in Get-Content $FichierPid) {
       $nom, $id = $l -split '=', 2
-      Natif { & taskkill.exe /PID $id /T /F 2>&1 | Out-Null }
-      Info "$nom arrêté"
+      # Un numéro de processus d'une session précédente (PC redémarré) peut avoir été réattribué à un autre programme :
+      # on n'arrête que le « cmd.exe » lancé par ce script (Lancer), avec ses enfants
+      $p = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue
+      if ($p -and $p.ProcessName -eq 'cmd') {
+        Natif { & taskkill.exe /PID $id /T /F 2>&1 | Out-Null }
+        Info "$nom arrêté"
+      } else { Info "$nom : déjà arrêté" }
     }
     Remove-Item $FichierPid -Force
   }
