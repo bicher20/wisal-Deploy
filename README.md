@@ -130,9 +130,9 @@ tests/                               verifier-config.py, verifier-env-api.py, te
 simulé (`verifier-config.py`), cohérence avec le contrat de l'API à la version déployée (`verifier-env-api.py`, avec
 contrôle négatif), shellcheck, tests du kit (`tester-doctor`, `tester-secrets`, `tester-runner`, `tester-versions`).
 
-- **Secret de dépôt `WISAL_LECTURE_DEPOTS`** (obligatoire) : jeton GitHub à granularité fine, *Contents : Read-only*
-  sur `wisal-backend`, `wisal-front` et `wisal-admin` (lecture du contrat d'environnement et des workflows aux versions
-  de `versions.env`). GitHub → ce dépôt → *Settings* → *Secrets and variables* → *Actions* → *New repository secret*.
+- **Secret de dépôt `WISAL_LECTURE_DEPOTS`** (facultatif depuis que les dépôts sont publics, 22/12/2026) : jeton GitHub
+  à granularité fine, *Contents : Read-only* sur `wisal-backend`, `wisal-front` et `wisal-admin`. Sans lui, la CI lit
+  ces dépôts publics avec le jeton par défaut du workflow ; à créer seulement si un dépôt repasse en privé.
 - **Variable `RUNNER=self-hosted`** (facultative) : la CI tourne sur le serveur (runner auto-hébergé, guide § 19).
 - Tant que GitHub Actions est bloqué : CI locale `/home/claude/tools-ci/ci-local.sh wisal-deploy <branche> --publier`
   (mêmes étapes, statut « ci-locale » publié sur le commit).
