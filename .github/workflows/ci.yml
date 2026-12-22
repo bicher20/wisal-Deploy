@@ -34,18 +34,14 @@ jobs:
           grep -E '^WISAL_(BACKEND|FRONT|ADMIN)_VERSION=[0-9a-f]{40}$' versions.env >> "$GITHUB_OUTPUT"
           test "$(grep -cE '^WISAL_(BACKEND|FRONT|ADMIN)_VERSION=[0-9a-f]{40}$' versions.env)" = 3
 
-      # Les 3 dépôts applicatifs sont privés : jeton à granularité fine, lecture seule du contenu (secret de dépôt
-      # WISAL_LECTURE_DEPOTS, voir README). Seuls le contrat d'environnement et les workflows sont récupérés.
-      - name: Jeton de lecture des dépôts applicatifs
-        env:
-          JETON: ${{ secrets.WISAL_LECTURE_DEPOTS }}
-        run: |
-          test -n "$JETON" || { echo "::error::Secret WISAL_LECTURE_DEPOTS absent (README, « CI ») : le contrôle de cohérence avec l'API est impossible."; exit 1; }
+      # Les 3 dépôts applicatifs sont publics (décision du 22/12/2026) : le jeton par défaut du workflow suffit pour
+      # les lire. Le secret WISAL_LECTURE_DEPOTS (jeton lecture seule) reste pris s'il existe, au cas où un dépôt
+      # repasserait en privé. Seuls le contrat d'environnement et les workflows sont récupérés.
       - uses: actions/checkout@v5
         with:
           repository: bicher20/wisal-backend
           ref: ${{ steps.versions.outputs.WISAL_BACKEND_VERSION }}
-          token: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+          token: ${{ secrets.WISAL_LECTURE_DEPOTS || github.token }}
           path: .applis/wisal-backend
           sparse-checkout: |
             .github
@@ -54,14 +50,14 @@ jobs:
         with:
           repository: bicher20/wisal-front
           ref: ${{ steps.versions.outputs.WISAL_FRONT_VERSION }}
-          token: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+          token: ${{ secrets.WISAL_LECTURE_DEPOTS || github.token }}
           path: .applis/wisal-front
           sparse-checkout: .github
       - uses: actions/checkout@v5
         with:
           repository: bicher20/wisal-admin
           ref: ${{ steps.versions.outputs.WISAL_ADMIN_VERSION }}
-          token: ${{ secrets.WISAL_LECTURE_DEPOTS }}
+          token: ${{ secrets.WISAL_LECTURE_DEPOTS || github.token }}
           path: .applis/wisal-admin
           sparse-checkout: .github
 
