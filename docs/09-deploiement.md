@@ -189,7 +189,7 @@ scp scripts/wisal-doctor.sh wisal@IP_DU_SERVEUR:~/
 2. **`wisal-front` → Deploy**, attendre « Done », puis **`wisal-admin` → Deploy** (un à la fois).
 3. Compose `wisal` → onglet *Docker* → conteneur `api` → *Terminal* (`sh`) :
    ```sh
-   node dist/scripts/seed-legal.js                 # textes légaux FR + AR (version provisoire) → SEED_LEGAL_OK
+   node dist/scripts/seed-legal.js                 # textes légaux FR + AR (v1 validée le 21/12/2026, sans bandeau) → SEED_LEGAL_OK
    node dist/scripts/create-super-admin.js --email prenom@wisal.ma --first Prénom --last Nom --phone 06XXXXXXXX
    node dist/scripts/stockage-reprise.js --appliquer   # sans effet sur une base neuve, inoffensif (§ 1)
    ```
@@ -535,7 +535,7 @@ URLs à déclarer si la banque les demande : `https://api.wisal.ma/api/payments/
    ```sh
    node dist/scripts/seed-legal.js
    ```
-   Attendu : `Textes légaux créés et publiés (version provisoire, en cours de validation juridique) : fr/mentions-legales, …` puis `SEED_LEGAL_OK`. Les 5 textes (mentions légales, confidentialité, CGU, cookies, CGV) sont **publiés en français et en arabe** avec le bandeau « Version provisoire — en cours de validation juridique ». Après relecture par le conseil juridique : Admin → Contenus → Pages → texte concerné → corriger, retirer le bandeau, publier (et, si le changement est important, augmenter la version des CGU dans Paramètres pour faire ré-accepter les clients). Sans effet si les pages existent déjà (jamais d'écrasement). Variante sans publication : `node dist/scripts/seed-legal.js --brouillon`.
+   Attendu : `Textes légaux créés et publiés : fr/mentions-legales, …`, la ligne `Mis à niveau (version provisoire → version définitive) : …` puis `SEED_LEGAL_OK`. Les 5 textes (mentions légales, confidentialité, CGU, cookies, CGV) sont **publiés en français et en arabe, sans bandeau** : version v1 validée par le client (ALL MEDICAL) le 21/12/2026 (`wisal-backend/docs/legal/NOTE-VALIDATION.md` ; ce n'est pas un avis d'avocat, relecture recommandée). Une page encore marquée « version provisoire » est mise à niveau ; une page déjà modifiée dans l'admin n'est jamais écrasée. Correction ultérieure (relecture d'avocat, numéros de récépissés CNDP) : Admin → Contenus → Pages → texte concerné → corriger, publier (et, si le changement est important, augmenter la version des CGU dans Paramètres pour faire ré-accepter les clients). Variante sans publication : `node dist/scripts/seed-legal.js --brouillon`.
 5. **Premier super administrateur** : Compose wisal → onglet *Docker* → conteneur `api` → *Terminal* (`sh`) →
    ```sh
    node dist/scripts/create-super-admin.js --email prenom@wisal.ma --first Prénom --last Nom --phone 06XXXXXXXX
@@ -568,7 +568,7 @@ URLs à déclarer si la banque les demande : `https://api.wisal.ma/api/payments/
 | 15 | Sauvegarde | `wisal-sauvegarde --verifier` dans le conteneur `sauvegarde` | « vérification d'intégrité : OK » puis « terminée … 1 destination(s) externe(s) » ; dossier `wisal-restic` visible sur le Storage Space |
 | 16 | Panneau | https://deploy.wisal.ma | mot de passe + 2FA ; `http://IP_DU_SERVEUR:3000` injoignable |
 | 17 | Restauration | section 13.4, variante « base temporaire » | comptes de lignes identiques |
-| 18 | Textes légaux | https://wisal.ma/conditions, /confidentialite, /cgv, /mentions-legales, /cookies et /ar/conditions | texte affiché avec le bandeau « Version provisoire — en cours de validation juridique » (pas « Page en cours de validation ») ; liens de l'inscription et de la commande Fournitures vers ces pages |
+| 18 | Textes légaux | https://wisal.ma/conditions, /confidentialite, /cgv, /mentions-legales, /cookies et /ar/conditions | texte v1 affiché, sans bandeau « Version provisoire » (et jamais « Page en cours de validation ») ; liens de l'inscription et de la commande Fournitures vers ces pages |
 | 19 | Webhook Resend | Resend → *Webhooks* → l'adresse `https://api.wisal.ma/api/webhooks/resend` → onglet des livraisons ; puis Admin → E-mails → journal : le code de l'inscription test (J0 n° 10) | livraisons en **2xx** (jamais 401/503 : secret `RESEND_WEBHOOK_SECRET` absent ou faux) ; statut de l'e-mail « Délivré » (et non « Envoyé » indéfiniment) |
 | 20 | Pages pré-rendues | ouvrir l'accueil et chaque rubrique (étape 6 de la section 9) | contenu affiché (annonces, textes), jamais une page vide |
 | 21 | Plan du site | https://wisal.ma/sitemaps/pages.xml | aucune adresse `/rubrique-…` ; chaque adresse répond 200 |
@@ -586,7 +586,17 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
    git add versions.env && git commit -m "Versions production : <résumé>" && git push
    bash scripts/versions.sh publier             # contrôles puis branche « production » de chaque dépôt → VERSIONS_PUBLIEES
    ```
-   `publier` refuse (sans rien toucher) si `versions.env` n'est pas poussé, si un commit n'est pas sur `main`, ou si sa CI n'est pas verte (`--sans-controle-ci` pour passer outre en connaissance de cause, à noter dans le commit).
+   `publier` refuse (sans rien toucher) si `versions.env` n'est pas poussé, si un commit n'est pas sur `main`, ou si sa CI n'est pas verte (`--sans-controle-ci` pour passer outre en connaissance de cause, à noter dans le commit). **Avant chaque publication** : `bash scripts/versions.sh publier --simulation` (mêmes contrôles, affiche les branches qui seraient créées ou déplacées, n'écrit rien sur GitHub ; `SIMULATION_OK`, code 1 si un contrôle échoue). Première publication : les branches `production` / `recette` n'existent pas encore, `etat` l'indique (« branche … absente ») et `publier` les crée (correctif du 22/12/2026 : auparavant, l'erreur 404 de GitHub était prise pour un commit et `publier` échouait).
+
+   **Windows sans droits administrateur** (ni Docker ni WSL) : lanceur PowerShell `scripts/versions.ps1`, qui trouve le `bash.exe` de Git pour Windows (installation « pour moi seul » ou portable) et `gh`, puis lance `versions.sh` ; outils nécessaires : Git pour Windows et GitHub CLI (archives sans installation) — ni jq ni curl. `publier` et `retour` demandent de taper une confirmation (`PUBLIER PRODUCTION`, `RETOUR RECETTE`…) :
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 etat [-Recette]
+   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 proposer [-Recette] [-DepuisRecette] [backend=REF front=REF admin=REF]
+   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 publier [-Recette] -Simulation
+   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 publier [-Recette]
+   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 retour [-Recette] [COMMIT]
+   ```
+   (`-ExecutionPolicy Bypass` ne vaut que pour la commande lancée.) Les contrôles du dépôt se lancent aussi sans Docker : `python tests/verifier-config.py` et `python tests/verifier-env-api.py --applis DOSSIER` passent en « MODE SANS DOCKER » (compose rendu par `tests/compose_sans_docker.py`, PyYAML) ; `tests/tester-supervision.sh` se limite alors aux contrôles statiques. Ce qui exige Docker (construction et lancement de l'image Gatus, `docker compose config`) reste vérifié par la CI, qui compare aussi les deux rendus.
 3. Dans Dokploy, cliquer sur **Deploy** des services que `publier` indique (seulement ceux qui ont changé) :
 
 | Changement dans… | Service à déployer | Coupure |
@@ -624,7 +634,7 @@ Autodeploy : laisser **désactivé** partout (le clic sur Deploy après `publier
 > Depuis le 20/12/2026 (#65) : sauvegardes **incrémentales et dédupliquées** avec [restic](https://restic.net) à la place d'une archive age complète chaque nuit. Choix, comparatif et gain d'espace : 13.0.
 
 Le service **`sauvegarde`** du Compose fait chaque nuit (`BACKUP_TIME_UTC`, 03:30 UTC par défaut) :
-1. `pg_dump` **cohérent** (instantané transactionnel, format personnalisé) des bases `wisal` et `openfga`, vérifié par `pg_restore --list` ;
+1. `pg_dump` **cohérent** (instantané transactionnel, format personnalisé) des bases `wisal`, `openfga` et `umami` (mesure d'audience, § 22 ; liste : `SAUVEGARDE_BASES` du compose), vérifié par `pg_restore --list` ;
 2. **une photographie restic** (« snapshot ») qui contient ces vidages et les fichiers (photos et documents privés) **sans** ce qui se régénère ou ne sert plus : vignettes `*-sm.webp` (recréées après restauration, 13.4 étape 6), écritures interrompues `*.tmp-*`, dossier `quarantaine/`. Seuls les **morceaux nouveaux** partent : une photo déjà sauvegardée n'est jamais recopiée, une base qui a peu changé n'ajoute que quelques Mo. Tout est **chiffré** (AES-256, authentifié) et compressé avant d'être écrit ; aucun vidage en clair ne reste sur le serveur ;
 3. **relecture quotidienne** : chaque base est déchiffrée depuis le dépôt et relue entièrement (`pg_restore`) ;
 4. **rotation GFS** : 7 quotidiennes, 4 hebdomadaires, 6 mensuelles (`BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MONTHLY`), puis récupération de la place libérée (`prune`) ;
@@ -705,6 +715,7 @@ Tout se fait depuis le serveur : le conteneur `sauvegarde` a restic, `pg_restore
      restic -r $R dump latest /sauvegardes/bases/wisal.dump   | pg_restore -d wisal   --clean --if-exists --no-owner &&
      restic -r $R dump latest /sauvegardes/bases/openfga.dump | pg_restore -d openfga --clean --if-exists --no-owner'
    ```
+   Mesure d'audience (base `umami`, présente dans les photographies depuis le 22/12/2026) : même commande avec `/sauvegardes/bases/umami.dump` et `-d umami` (§ 22.4) ; sans elle, l'historique des statistiques reste celui d'avant la panne.
 5. Restaurer les fichiers (conteneur temporaire de la même image, sur le même volume, en root pour rétablir les propriétaires ; les fichiers absents de la sauvegarde sont retirés). Saisir d'abord le mot de passe dans le shell de l'hôte (il ne s'affiche pas et ne reste pas dans l'historique) : `read -rs BACKUP_RESTIC_PASSWORD; export BACKUP_RESTIC_PASSWORD`, puis :
    ```bash
    docker run --rm -it --user 0:0 -e BACKUP_RESTIC_PASSWORD -v VOL_STORAGE:/donnees/storage -v /srv/wisal/externe:/externe:ro \
@@ -821,7 +832,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 14. Vidéos de la médiathèque et sous-titres (lot L-VIDEO, 22/12/2026 ; serveur statique validé seulement par `tests/tester-statique.sh`, non lancé en CI) : `curl -sI -H 'Origin: https://wisal.ma' https://media.wisal.ma/cms/<uuid>.vtt` renvoie `access-control-allow-origin: https://wisal.ma` et `content-type: text/vtt` (Traefik et Cloudflare ne doivent ni retirer ces en-têtes ni mettre en cache une réponse sans tenir compte de `Vary: Origin`) ; sur une page avec une vidéo sous-titrée, la vidéo se lit et la piste « Français » s'affiche.
 15. Sonde `api-pret` (`/health/ready`, 22/12/2026) : verte une fois l'API déployée à une version qui contient la route (avant : 404, sonde rouge). Arrêter le service `worker` puis créer un droit (ex. ajout d'un membre) : la sonde passe au rouge (`outbox` en retard) après `HEALTH_OUTBOX_MAX_LAG_S` (300 s) + 3 minutes, puis revient au vert au redémarrage du worker. Le comportement de l'API quand Redis est arrêté (lecture servie, connexion refusée en 503) est testé en CI avec un Redis simulé, pas sur le serveur.
 
-10. Mesure d'audience : les services `umami-init` (base `umami`) puis `umami-admin` (mot de passe administrateur) se terminent en « exited (0) » ; `umami` est « healthy » ; `https://stats.wisal.ma` demande la connexion Cloudflare Access ; `https://stats.wisal.ma/api/send` répond 403 ou la page Access ; l'écran Statistiques de l'admin affiche des chiffres après une visite du site (non testé ici : image Umami non téléchargeable dans l'environnement de développement).
+16. Mesure d'audience : les services `umami-init` (base `umami`) puis `umami-admin` (mot de passe administrateur) se terminent en « exited (0) » ; `umami` est « healthy » ; `https://stats.wisal.ma` demande la connexion Cloudflare Access ; `https://stats.wisal.ma/api/send` répond 403 ou la page Access ; l'écran Statistiques de l'admin affiche des chiffres après une visite du site (non testé ici : image Umami non téléchargeable dans l'environnement de développement).
 
 ## 17. Recette (cocher avant la mise en ligne)
 
@@ -834,14 +845,14 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 - [ ] Variables saisies (secrets uniques, `openssl rand -hex 32`) ; `env.exemple` jamais copié tel quel
 - [ ] Journal de l'API : ligne `authz-sync` ; super admin créé avec 2FA ; pas d'« Accès refusé »
 - [ ] `wisal.yml` installé ; 6 certificats délivrés
-- [ ] Textes légaux publiés par `seed-legal` (version provisoire, FR + AR), relecture juridique demandée
+- [ ] Textes légaux publiés par `seed-legal` (v1 validée par le client le 21/12/2026, FR + AR), relecture par un avocat demandée
 - [ ] `wisal-doctor` : **WISAL PRÊT** sur le serveur et depuis l'ordinateur (§ 20)
 - [ ] Vérifications J0 1 à 22 passées (SSL Labs A/A+, Resend, carte Google, CMI test, sauvegarde externe, restauration)
 - [ ] Restriction IP ajoutée à la clé Google « serveur »
 - [ ] Mot de passe des sauvegardes (`BACKUP_RESTIC_PASSWORD`) en 2 copies hors ligne ; `wisal-sauvegarde --verifier` réussi ; sauvegarde du panneau Dokploy configurée (si S3)
 - [ ] Supervision : service `supervision` *healthy*, 6 sondes vertes (tableau de bord par tunnel SSH, § 14.2), `SUPERVISION_ALERT_EMAIL` renseignée et alerte de test reçue puis résolue (§ 16 n° 12)
 - [ ] Sonde externe (hors du serveur, § 14.3) et alerte disque
-- [ ] Déclaration CNDP (transfert vers l'Allemagne) ; pages légales validées par le conseil (bandeau « version provisoire » retiré)
+- [ ] Déclaration CNDP (transfert vers l'Allemagne) ; numéros des récépissés CNDP ajoutés à la politique de confidentialité ; ICE et IF renseignés (Paramètres › Société et contact) ; relecture d'avocat (points prioritaires : `wisal-backend/docs/legal/NOTE-VALIDATION.md`)
 - [ ] Paiement CMI passé en production (section 8.6) : paiement réel puis remboursement
 - [ ] Durée de conservation du journal des e-mails validée par le conseil (Paramètres → `emails.retentionMonths`, 12 mois par défaut)
 
