@@ -9,7 +9,7 @@
 #     bash wisal-doctor.sh --depuis-mon-poste https://wisal.ma
 #     bash wisal-doctor.sh --depuis-mon-poste https://test.wisal.ma
 #   Options :
-#     --seulement dns,mail,tls,entetes,ports,acces,api,services,env,cmi,google,sauvegarde,systeme
+#     --seulement dns,mail,tls,entetes,ports,acces,api,stats,services,env,cmi,google,sauvegarde,systeme
 #     --ip ADRESSE          IPv4 attendue du serveur (sinon : IP de la machine, ou celle de api.<domaine>)
 #     --projet NOM          projet Docker Compose de Dokploy (sinon : détecté par l'adresse du site)
 #     --sans-restic-check   ne lance pas « restic check » (quelques minutes sur un gros dépôt)
@@ -82,6 +82,8 @@ else
   SUFFIXE=""; DEPOT_RESTIC_HOTE="/srv/wisal/externe"
 fi
 PANNEAU="deploy.$DOMAINE"
+# Tableau de la mesure d'audience (Umami) : équipe seulement, derrière Cloudflare Access comme le panneau
+if [[ $INSTANCE == recette ]]; then STATS="stats-test.$DOMAINE"; else STATS="stats.$DOMAINE"; fi
 
 # ------------------------------------------------------------------ Affichage et bilan
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then V=$'\e[32m'; R=$'\e[31m'; J=$'\e[33m'; G=$'\e[1m'; N=$'\e[0m'; else V=""; R=""; J=""; G=""; N=""; fi
@@ -229,6 +231,12 @@ p_repliques() {
   if [[ -n "$SIM" ]]; then cat "$SIM/docker/repliques_$1" 2>/dev/null || echo absent; return 0; fi
   docker service ls --filter "name=$1" --format '{{.Name}} {{.Replicas}}' 2>/dev/null | awk -v n="$1" '$1 == n { print $2; f = 1 } END { if (!f) print "absent" }'
 }
+# p_image SERVICE → image du conteneur (référence telle que déclarée : « nom:version@sha256:… » si épinglée)
+p_image() {
+  if [[ -n "$SIM" ]]; then cat "$SIM/docker/image_$1" 2>/dev/null; return 0; fi
+  local id; id=$(id_conteneur "$1"); [[ -n "$id" ]] || return 0
+  docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null
+}
 # p_exec ÉTIQUETTE SERVICE COMMANDE [VARIABLES -e…] → sortie de la commande dans le conteneur (script sur l'entrée standard possible)
 p_exec() {
   local etiq="$1" service="$2" commande="$3"; shift 3
@@ -276,9 +284,9 @@ if [[ -n "$IP_ATTENDUE" ]] && est_cloudflare "$IP_ATTENDUE"; then IP_ATTENDUE=""
 if groupe dns; then
   titre "DNS (Cloudflare)"
   # nom:attendu (gris = « DNS only », orange = « Proxied » pour Cloudflare Access)
-  noms=("$SITE:gris" "$API:gris" "$ADMIN:gris" "$MEDIA:gris" "$PANNEAU:orange")
+  noms=("$SITE:gris" "$API:gris" "$ADMIN:gris" "$MEDIA:gris" "$PANNEAU:orange" "$STATS:orange")
   [[ -n "$WWW" ]] && noms+=("$WWW:gris" "$TILES:gris")
-  [[ $INSTANCE == recette ]] && noms=("$SITE:orange" "$ADMIN:orange" "$API:gris" "$MEDIA:gris" "$PANNEAU:orange")
+  [[ $INSTANCE == recette ]] && noms=("$SITE:orange" "$ADMIN:orange" "$API:gris" "$MEDIA:gris" "$PANNEAU:orange" "$STATS:orange")
   for entree in "${noms[@]}"; do
     nom="${entree%%:*}"; attendu="${entree##*:}"
     etiquette="${nom%."$DOMAINE"}"; [[ "$nom" == "$DOMAINE" ]] && etiquette="@"
@@ -374,7 +382,7 @@ fi
 # ------------------------------------------------------------------ 3. Certificats TLS
 if groupe tls; then
   titre "Certificats HTTPS"
-  for hote in "$SITE" "$API" "$ADMIN" "$MEDIA" ${WWW:+"$WWW"} ${TILES:+"$TILES"} "$PANNEAU"; do
+  for hote in "$SITE" "$API" "$ADMIN" "$MEDIA" ${WWW:+"$WWW"} ${TILES:+"$TILES"} "$PANNEAU" "$STATS"; do
     t=$(p_tls "$hote")
     case "$t" in
       connexion=impossible*) ko "HTTPS : $hote ne répond pas sur le port 443" "vérifier le DNS de $hote, le pare-feu netcup (443 ouvert) et que Traefik tourne (Dokploy)." ; continue ;;
@@ -476,8 +484,8 @@ fi
 # ------------------------------------------------------------------ 6. Cloudflare Access
 if groupe acces; then
   titre "Cloudflare Access"
-  proteges=("$PANNEAU")
-  [[ $INSTANCE == recette ]] && proteges=("$SITE" "$ADMIN" "$PANNEAU")
+  proteges=("$PANNEAU" "$STATS")
+  [[ $INSTANCE == recette ]] && proteges=("$SITE" "$ADMIN" "$PANNEAU" "$STATS")
   for hote in "${proteges[@]}"; do
     rep=$(p_http GET "https://$hote/"); loc=$(http_entete "$rep" location)
     if [[ "$(http_code "$rep")" =~ ^30[1278]$ && "$loc" == *cloudflareaccess.com* ]]; then ok "Cloudflare Access protège $hote (connexion demandée)"
@@ -485,7 +493,7 @@ if groupe acces; then
     if [[ -n "$IP_ATTENDUE" ]]; then
       rep=$(p_http GET "https://$hote/" "$IP_ATTENDUE"); code=$(http_code "$rep")
       if [[ "$code" == 403 || "$code" == 000 ]]; then ok "$hote n'est pas joignable en contournant Cloudflare (accès direct à l'IP refusé)"
-      else ko "$hote est joignable directement par l'IP du serveur (code $code) : Access est contournable" "$([[ "$hote" == "$PANNEAU" ]] && echo "Dokploy → Traefik File System → dynamic/dokploy.yml : ajouter « middlewares: [wisal-panneau-cloudflare@file] » au routeur HTTPS du panneau" || echo "recopier dokploy/traefik/wisal-recette.yml (middleware wisal-panneau-cloudflare sur la recette)")."; fi
+      else ko "$hote est joignable directement par l'IP du serveur (code $code) : Access est contournable" "$([[ "$hote" == "$PANNEAU" ]] && echo "Dokploy → Traefik File System → dynamic/dokploy.yml : ajouter « middlewares: [wisal-panneau-cloudflare@file] » au routeur HTTPS du panneau" || echo "recopier dokploy/traefik/$([[ $INSTANCE == recette ]] && echo wisal-recette.yml || echo wisal.yml) (middleware wisal-panneau-cloudflare)")."; fi
     fi
     rep=$(p_http GET "http://$hote/.well-known/acme-challenge/wisal-doctor"); loc=$(http_entete "$rep" location)
     if [[ "$loc" == *cloudflareaccess.com* ]]; then
@@ -509,6 +517,18 @@ if groupe api; then
     elif [[ "$code" == 404 ]]; then info "Carte de secours pas encore construite (facultatif : docs/09 section 15)."
     else avert "Carte de secours : https://$TILES/current.pmtiles répond $code" "wisal-backend/docs/10-cartes.md (fichier /srv/wisal/maps/public/current.pmtiles)."; fi
   fi
+fi
+
+# ------------------------------------------------------------------ 8. Mesure d'audience (Umami)
+if groupe stats; then
+  titre "Mesure d'audience"
+  # La collecte passe par l'API (POST /api/stats/collect) : le /api/send d'Umami ne doit jamais être public
+  rep=$(p_http POST "https://$STATS/api/send" "" '{}'); code=$(http_code "$rep"); loc=$(http_entete "$rep" location)
+  if [[ "$code" == 403 || ( "$code" =~ ^30[1278]$ && "$loc" == *cloudflareaccess.com* ) || "$code" == 000 ]]; then ok "Collecte directe d'Umami fermée au public (https://$STATS/api/send → $code)"
+  else ko "Collecte directe d'Umami ouverte au public (https://$STATS/api/send → $code)" "recopier dokploy/traefik/$([[ $INSTANCE == recette ]] && echo wisal-recette.yml || echo wisal.yml) (routeur « wisal-stats-collecte » ou « wisal-test-stats-collecte » → wisal-interdit) et protéger $STATS par Cloudflare Access (docs/09 § 22)."; fi
+  rep=$(p_http POST "https://$API/api/stats/collect" "" '{"t":"pageview","u":"https://'"$SITE"'/"}'); code=$(http_code "$rep")
+  if [[ "$code" == 204 ]]; then ok "Collecte de la mesure d'audience par l'API : https://$API/api/stats/collect répond 204"
+  else ko "Collecte de la mesure d'audience indisponible (https://$API/api/stats/collect → $code)" "version de l'API avec la mesure d'audience (module stats) déployée ? Dokploy → Compose → Logs du service api."; fi
 fi
 
 # ------------------------------------------------------------------ Partie serveur
@@ -540,7 +560,7 @@ else
 
       if groupe services; then
         titre "Services (projet $PROJET)"
-        for s in postgres redis openfga clamav api worker statique sauvegarde supervision; do
+        for s in postgres redis openfga clamav api worker statique sauvegarde supervision umami; do
           e=$(p_etat "$s")
           case "$e" in
             healthy) ok "Service $s : en bonne santé" ;;
@@ -555,6 +575,7 @@ else
         [[ "$(p_exec pg_isready postgres 'pg_isready -U wisal -d wisal' </dev/null)" == *"accepting connections"* ]] && ok "PostgreSQL accepte les connexions" || ko "PostgreSQL n'accepte pas les connexions" "Dokploy → Compose → Logs du service postgres (disque plein ?)."
         [[ "$(p_exec openfga_probe openfga '/usr/local/bin/grpc_health_probe -addr=127.0.0.1:8081' </dev/null)" == *SERVING* ]] && ok "OpenFGA (autorisations) répond" || ko "OpenFGA ne répond pas" "Dokploy → Compose → Logs des services openfga-migrate puis openfga."
         [[ "$(p_exec clamav_ping clamav 'clamdcheck.sh && echo CLAMD_OK' </dev/null)" == *CLAMD_OK* ]] && ok "ClamAV (antivirus) répond" || ko "ClamAV ne répond pas" "attendre 5 minutes après un déploiement ; sinon Logs du service clamav (mémoire ?)."
+        [[ "$(p_exec umami_heartbeat umami 'curl -fsS http://127.0.0.1:3000/api/heartbeat' </dev/null)" == *ok* ]] && ok "Umami (mesure d'audience) répond" || ko "Umami (mesure d'audience) ne répond pas" "Dokploy → Compose → Logs des services umami-init puis umami (base « umami », UMAMI_APP_SECRET)."
         for app in "wisal-front$SUFFIXE" "wisal-admin$SUFFIXE"; do
           r=$(p_repliques "$app")
           if [[ "$r" =~ ^([0-9]+)/([0-9]+) && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then ok "Application $app : en ligne ($r)"
@@ -611,6 +632,14 @@ else
           else [[ -n "$redir" ]] && ok "Recette : tous les e-mails redirigés vers une seule adresse" || ko "Recette : EMAIL_REDIRECT_TO vide, les e-mails partiraient vers de vraies adresses" "Dokploy → Compose wisal-recette → Environment : EMAIL_REDIRECT_TO=votre adresse, puis Deploy."; fi
           [[ -n "$(val "$ENV_API" GOOGLE_CLIENT_ID)" ]] && avert "Recette : connexion Google active (contourne la redirection des e-mails)" "laisser GOOGLE_CLIENT_ID vide en recette."
         fi
+        # Mesure d'audience : collecte (UMAMI_URL), lecture des chiffres (mot de passe ou clé Umami), image épinglée
+        if [[ -z "$(val "$ENV_API" UMAMI_URL)" ]]; then ko "UMAMI_URL vide : mesure d'audience coupée" "le compose la fixe (http://umami:3000) : redéployer la version actuelle de dokploy/docker-compose.yml."
+        elif [[ -z "$(val "$ENV_API" UMAMI_PASSWORD)$(val "$ENV_API" UMAMI_API_KEY)" ]]; then ko "Ni UMAMI_ADMIN_PASSWORD ni UMAMI_API_KEY : l'écran Statistiques ne peut rien lire" "Dokploy → Environment : UMAMI_ADMIN_PASSWORD du fichier de secrets (scripts/generer-secrets.sh), puis Deploy."
+        else ok "Mesure d'audience configurée (collecte et lecture)"; fi
+        img=$(p_image umami)
+        if [[ "$img" == *@sha256:* ]]; then ok "Image Umami épinglée par empreinte"
+        elif [[ -n "$img" ]]; then avert "Image Umami non épinglée par empreinte ($img)" "bash scripts/epingler-umami.sh sur le serveur, puis coller UMAMI_IMAGE=…@sha256:… dans Dokploy → Environment (docs/09 § 22)."; fi
+        [[ -n "$(val "$ENV_API" GOOGLE_SEARCH_CONSOLE_CREDENTIALS)" ]] && ok "Google Search Console : clé du compte de service présente" || info "GOOGLE_SEARCH_CONSOLE_CREDENTIALS vide : onglet Référencement non connecté (guide : Admin → Statistiques → Référencement)."
         for v in GOOGLE_MAPS_BROWSER_KEY GOOGLE_PLACES_API_KEY GOOGLE_CLIENT_ID; do
           [[ $INSTANCE == recette && $v == GOOGLE_CLIENT_ID ]] && continue
           [[ -n "$(val "$ENV_API" "$v")" ]] || info "$v vide : fonctionnalité de repli (carte Wisal, pas de bouton Google). À renseigner quand la clé est prête."

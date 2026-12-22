@@ -4,17 +4,17 @@
 # PRÉREQUIS : dynamic/wisal.yml (production) déjà installé : ce fichier réutilise ses middlewares (wisal-securite,
 # wisal-noindex, wisal-panneau-cloudflare, wisal-interdit, wisal-corps-api, wisal-compression, wisal-vers-https).
 #
-# Noms à UN seul niveau (test, admin-test, api-test, media-test) : le certificat gratuit de Cloudflare ne couvre que
+# Noms à UN seul niveau (test, admin-test, api-test, media-test, stats-test) : le certificat gratuit de Cloudflare ne couvre que
 # *.wisal.ma (pas *.test.wisal.ma). test et admin-test passent par Cloudflare Access (nuage orange) ; api-test et
 # media-test restent « DNS only » (appelés par le navigateur depuis test.wisal.ma). Tout est marqué « noindex ».
 # Services Dokploy attendus : Applications « wisal-front-test » (3000) et « wisal-admin-test » (3200), Compose
-# « wisal-recette » avec WISAL_SUFFIXE=-test (alias wisal-api-test et wisal-statique-test).
+# « wisal-recette » avec WISAL_SUFFIXE=-test (alias wisal-api-test, wisal-statique-test et wisal-umami-test).
 
 http:
   routers:
     wisal-test-http:
       entryPoints: [web]
-      rule: "Host(`test.wisal.ma`) || Host(`admin-test.wisal.ma`) || Host(`api-test.wisal.ma`) || Host(`media-test.wisal.ma`)"
+      rule: "Host(`test.wisal.ma`) || Host(`admin-test.wisal.ma`) || Host(`api-test.wisal.ma`) || Host(`media-test.wisal.ma`) || Host(`stats-test.wisal.ma`)"
       middlewares: [wisal-vers-https]
       service: noop@internal
       priority: 1
@@ -69,6 +69,24 @@ http:
       tls:
         certResolver: letsencrypt
 
+    # Tableau de la mesure d'audience de la recette (Umami du Compose wisal-recette) : Cloudflare Access, comme le site
+    wisal-test-stats:
+      entryPoints: [websecure]
+      rule: "Host(`stats-test.wisal.ma`)"
+      middlewares: [wisal-panneau-cloudflare, wisal-securite, wisal-noindex, wisal-compression]
+      service: wisal-test-umami
+      tls:
+        certResolver: letsencrypt
+    # Collecte directe d'Umami fermée (la recette collecte par api-test.wisal.ma/api/stats/collect)
+    wisal-test-stats-collecte:
+      entryPoints: [websecure]
+      rule: "Host(`stats-test.wisal.ma`) && (Path(`/api/send`) || Path(`/api/batch`) || PathPrefix(`/script`) || Path(`/api/record`))"
+      priority: 1000
+      middlewares: [wisal-securite, wisal-interdit]
+      service: wisal-test-umami
+      tls:
+        certResolver: letsencrypt
+
   services:
     wisal-test-site:
       loadBalancer:
@@ -86,3 +104,7 @@ http:
       loadBalancer:
         servers:
           - url: "http://wisal-statique-test:8080"
+    wisal-test-umami:
+      loadBalancer:
+        servers:
+          - url: "http://wisal-umami-test:3000"
