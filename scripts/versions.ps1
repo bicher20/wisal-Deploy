@@ -13,6 +13,7 @@
   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 etat
   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 etat -Recette
   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 proposer -Recette backend=main
+  powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 pr -Recette
   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 publier -Recette -Simulation
   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 publier -Recette
   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 retour
@@ -21,7 +22,7 @@
 #>
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('etat', 'proposer', 'publier', 'retour', 'aide')]
+  [ValidateSet('etat', 'proposer', 'pr', 'publier', 'retour', 'aide')]
   [string]$Action = 'aide',
   [switch]$Recette,
   [switch]$Simulation,
@@ -106,7 +107,7 @@ if (($Action -eq 'publier' -and -not $Simulation) -or $Action -eq 'retour') {
     Write-Host "Vous allez placer les branches « $($envNom.ToLower()) » des 3 dépôts sur les commits de $(if ($Recette) { 'versions-recette.env' } else { 'versions.env' })."
     Write-Host "Conseil : lancer d'abord  scripts\versions.ps1 publier$(if ($Recette) { ' -Recette' }) -Simulation"
   } else {
-    Write-Host "Vous allez remettre le fichier de versions $($envNom.ToLower()) à un état précédent (commit local, à pousser puis publier)."
+    Write-Host "Vous allez remettre le fichier de versions $($envNom.ToLower()) à un état précédent, sur cet ordinateur seulement (ensuite : pr, fusion, git pull, publier)."
   }
   $saisie = Read-Host "Pour confirmer, tapez exactement : $mot"
   if ($saisie -cne $mot) { Write-Host "Annulé : rien n'a été fait."; exit 1 }
