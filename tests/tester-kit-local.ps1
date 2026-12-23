@@ -8,14 +8,15 @@
                                                                         [-ModulesDe <dossier>] [-ArchivesDe <dossier>] [-Etapes a,b] [-Garder]
         installation, démarrage, pannes, sauvegardes, restaurations, remises à neuf : 1 à 2 h sur un poste lent
 
-  -OutilsDe  : reprend des outils déjà installés par jonction, en lecture seule (sauf OpenFGA, installé pour de vrai)
+  -OutilsDe  : copie des outils déjà installés (sauf OpenFGA, installé pour de vrai) ; aucune jonction, donc rien n'y est écrit
   -ArchivesDe : reprend des archives déjà téléchargées (leur empreinte est contrôlée comme les autres)
-  -ModulesDe : dossier qui contient wisal-backend, wisal-front et wisal-admin avec leur node_modules (copié, pas de npm ci)
+  -ModulesDe : dossier qui contient wisal-backend, wisal-front et wisal-admin avec leur node_modules (lu et copié,
+               pas de npm ci) ; avec plusieurs dossiers, le premier dont les paquets conviennent est pris pour chaque dépôt
   Le test refuse l'installation habituelle, travaille sur des ports décalés et n'arrête que ce qu'il a lancé.
   Sortie : KIT_LOCAL_TEST_OK et code 0, ou la liste des échecs et code 1.
 #>
 param(
-  [string]$Racine, [string]$OutilsDe, [string]$ModulesDe, [string]$ArchivesDe,
+  [string]$Racine, [string]$OutilsDe, [string[]]$ModulesDe, [string]$ArchivesDe,
   [int]$DecalagePorts = 20000, [string[]]$Etapes, [switch]$Rapide, [switch]$Garder
 )
 $ErrorActionPreference = 'Stop'
@@ -60,8 +61,17 @@ $habituelle = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE 'wisal-local'))
 if ("$Racine\".StartsWith("$habituelle\", [StringComparison]::OrdinalIgnoreCase) -or "$habituelle\".StartsWith("$Racine\", [StringComparison]::OrdinalIgnoreCase)) {
   Write-Host "Refusé : $Racine est (ou contient) l'installation habituelle. Le test ne travaille que sur un dossier à part." -ForegroundColor Red; exit 2
 }
-if ($DecalagePorts -lt 1000) { Write-Host 'Refusé : -DecalagePorts doit valoir au moins 1000.' -ForegroundColor Red; exit 2 }
+# Aucun port du test ne doit être celui d'une vraie installation : l'habituelle, ou celle dont kit.json donne le décalage
+$PortsBase = @(5433, 6380, 8081, 8082, 4000, 3000, 3200)
+$decalages = @(0); $kitReel = Join-Path $habituelle 'kit.json'
+if (Test-Path -LiteralPath $kitReel) { $decalages += [int]([IO.File]::ReadAllText($kitReel) | ConvertFrom-Json).decalagePorts }
+$reserves = @(foreach ($x in $decalages) { $PortsBase | ForEach-Object { $_ + $x } })
+$communs = @($PortsBase | ForEach-Object { $_ + $DecalagePorts } | Where-Object { $reserves -contains $_ -or $_ -gt 65535 -or $_ -lt 1024 })
+if ($communs.Count) { Write-Host "Refusé : avec -DecalagePorts $DecalagePorts, le test prendrait des ports de la vraie installation ou hors limites ($($communs -join ', '))." -ForegroundColor Red; exit 2 }
 if ((Test-Path -LiteralPath $Racine) -and -not (Test-Path -LiteralPath (Join-Path $Racine $Marque))) { Write-Host "Refusé : $Racine existe déjà et ne vient pas de ce test." -ForegroundColor Red; exit 2 }
+# Écrire à travers une jonction changerait un autre dossier, peut-être la vraie installation
+$liens = @($Racine; if (Test-Path -LiteralPath $Racine) { Get-ChildItem -LiteralPath $Racine -Directory -Force -Recurse -Depth 1 | ForEach-Object { $_.FullName } }) | Where-Object { (Test-Path -LiteralPath $_) -and ([IO.File]::GetAttributes($_) -band [IO.FileAttributes]::ReparsePoint) }
+if ($liens) { Write-Host "Refusé : $(@($liens)[0]) est un lien vers un autre dossier." -ForegroundColor Red; exit 2 }
 [void][IO.Directory]::CreateDirectory($Racine)
 [IO.File]::WriteAllText((Join-Path $Racine $Marque), "Dossier du test tester-kit-local.ps1`r`n")
 
@@ -69,6 +79,7 @@ $PortPg = 5433 + $DecalagePorts; $PortApi = 4000 + $DecalagePorts; $PortFga = 80
 $PortsKit = @(5433, 6380, 8081, 8082, 4000, 3000, 3200 | ForEach-Object { $_ + $DecalagePorts })
 $Outils = Join-Path $Racine 'outils'; $Back = Join-Path $Racine 'depots\wisal-backend'; $EnvBack = Join-Path $Back '.env'
 $Sauvegardes = Join-Path $Racine 'sauvegardes'; $Essai = Join-Path $Racine 'essai'
+$Pieges = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetDirectoryName($Racine))) "wisal-pieges-$PID"
 [void][IO.Directory]::CreateDirectory($Essai)
 
 # ---------------------------------------------------------------- aides
@@ -81,7 +92,7 @@ function Wisal {
   [IO.File]::AppendAllText((Join-Path $Essai 'sorties.log'), "`n##### wisal $args (code $script:Code)`n$r`n")
   $script:Sortie = $r
 }
-function Dans-Le-Kit([string]$code) {
+function Dans-Le-Kit([string]$code, [string]$autreRacine = $Racine) {
   # Exécute du code avec les fonctions du kit, sans lancer d'action, dans un PowerShell à part
   $source = [IO.File]::ReadAllText($Script)
   $coupe = $source.IndexOf('# ------------------------------------------------------------------------------------------------ Actions')
@@ -90,12 +101,14 @@ function Dans-Le-Kit([string]$code) {
   $suite = "`n[Console]::OutputEncoding = New-Object Text.UTF8Encoding(`$false)`n`$CodeSortie = 0; `$Verrou = `$null`ntry { Nettoyer-Environnement; Ajouter-Chemins`n$code`n} catch { Write-Host `"ERREUR : `$(`$_.Exception.Message)`"; exit 1 }`nexit `$CodeSortie`n"
   [IO.File]::WriteAllText($f, $source.Substring(0, $coupe) + $suite, (New-Object Text.UTF8Encoding($true)))
   $avant = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-  try { $r = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -Racine $Racine -DecalagePorts $DecalagePorts 2>&1 | ForEach-Object { "$_" }) -join "`n"; $script:Code = $LASTEXITCODE } finally { $ErrorActionPreference = $avant }
+  try { $r = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -Racine $autreRacine -DecalagePorts $DecalagePorts 2>&1 | ForEach-Object { "$_" }) -join "`n"; $script:Code = $LASTEXITCODE } finally { $ErrorActionPreference = $avant }
   [IO.File]::AppendAllText((Join-Path $Essai 'sorties.log'), "`n##### fonctions du kit (code $script:Code)`n$code`n---`n$r`n")
   $script:Sortie = $r
 }
 function Sql([string]$base, [string]$sql) {
-  $r = @(& (Join-Path $Outils 'pgsql\bin\psql.exe') -X -w -h 127.0.0.1 -p $PortPg -U postgres -d $base -tAc $sql)
+  # Nom court : psql écrit une erreur si son dossier est en arabe
+  if (-not $script:PgBin) { $script:PgBin = (New-Object -ComObject Scripting.FileSystemObject).GetFolder((Join-Path $Outils 'pgsql\bin')).ShortPath }
+  $r = @(& "$script:PgBin\psql.exe" -X -w -h 127.0.0.1 -p $PortPg -U postgres -d $base -tAc $sql)
   if ($LASTEXITCODE -ne 0) { throw "psql : $sql" }
   return ($r -join "`n").Trim()
 }
@@ -108,14 +121,26 @@ function Processus-Worker {
 }
 function Rien-Ne-Tourne { return @($PortsKit | Where-Object { Numero $_ }).Count -eq 0 -and @(Processus-Worker).Count -eq 0 }
 function Tuer([int]$n) { if ($n) { Stop-Process -Id $n -Force -ErrorAction SilentlyContinue } }
+function Tuer-Du-Test([int]$n) {
+  # Avant de tuer ce qui tient un port : le programme est-il bien dans le dossier du test ? (nom long ou nom court)
+  if (-not $n) { return }
+  $p = Get-CimInstance Win32_Process -Filter "ProcessId = $n"
+  $court = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($Racine).ShortPath
+  foreach ($r in @($Racine, $court)) { if ("$($p.ExecutablePath)".StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { Tuer $n; return } }
+  throw "le programme n° $n ($($p.ExecutablePath)) n'appartient pas au test : il n'est pas arrêté"
+}
 function Lire([string]$f) { return [IO.File]::ReadAllText($f) }
 function Ecrire([string]$f, [string]$t) { [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))) }
 function Derniere-Sauvegarde([string]$motif) { return @(Get-ChildItem -LiteralPath $Sauvegardes -Directory | Where-Object { $_.Name -like "*-$motif" } | Sort-Object Name)[-1].Name }
+# Même suppression que le kit : la fonction est lue dans wisal-local.ps1
+$arbreKit = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+$supprimer = $arbreKit.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Supprimer-Arbre' }, $true)
+if (-not $supprimer) { Write-Host 'Supprimer-Arbre est introuvable dans wisal-local.ps1.' -ForegroundColor Red; exit 2 }
+. ([scriptblock]::Create($supprimer.Extent.Text))
 function Retirer-Dossier([string]$d) {
-  # Une jonction est retirée elle-même : jamais son contenu
-  if (-not (Test-Path -LiteralPath $d)) { return }
-  if ((Get-Item -LiteralPath $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($d, $false); return }
-  & cmd.exe /d /c rd /s /q "$d"
+  $d = [IO.Path]::GetFullPath($d).TrimEnd('\')
+  if ($d -ne $Pieges -and -not "$d\".StartsWith("$Racine\", [StringComparison]::OrdinalIgnoreCase)) { throw "suppression refusée hors du test : $d" }
+  Supprimer-Arbre $d
 }
 function Node-Back([string]$code) {
   # Petit script TypeScript lancé avec le code et le .env de l'API
@@ -178,7 +203,7 @@ Etape 'statique' {
   $inconnues = @($appelees | Where-Object { $definies -notcontains $_ -and -not (Get-Command $_ -ErrorAction SilentlyContinue) })
   Verifier 'toutes les fonctions appelées existent' ($inconnues.Count -eq 0) ($inconnues -join ', ')
   Wisal help
-  $annoncees = @('install', 'start', 'admin', 'status', 'stop', 'doctor', 'logs', 'migrate', 'seed', 'backup', 'restore', 'reset-demo', 'test', 'mettre-a-jour')
+  $annoncees = @('install', 'start', 'admin', 'status', 'stop', 'doctor', 'logs', 'migrate', 'seed', 'backup', 'restore', 'reset-demo', 'test', 'mettre-a-jour', 'revenir')
   Verifier 'l''aide présente toutes les commandes' ($Code -eq 0 -and @($annoncees | Where-Object { $Sortie -notmatch "wisal $_\s" }).Count -eq 0) $Sortie
 }
 
@@ -190,6 +215,8 @@ Etape 'garde-fous' {
     $ErrorActionPreference = 'Continue'
     $r = (& $Lanceur reset-demo -Oui 2>&1 | ForEach-Object { "$_" }) -join "`n"
     Verifier '-Oui refusé sur l''installation par défaut' ($LASTEXITCODE -eq 1 -and $r -match '-Oui est refus') $r
+    $r = (& $Lanceur reset-demo -Oui -Racine (Join-Path $Essai 'vraie') 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    Verifier '-Oui refusé sur toute racine qui ne vient pas du test' ($LASTEXITCODE -eq 1 -and $r -match '-Oui est refus') $r
     $r = (& $Lanceur start 2>&1 | ForEach-Object { "$_" }) -join "`n"
     Verifier 'start avant install : message clair, code 1' ($LASTEXITCODE -eq 1 -and $r -match 'wisal install') $r
     Verifier 'aucun dossier créé par ces refus' (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'wisal-local')))
@@ -218,6 +245,145 @@ Etape 'archives' {
   Move-Item -LiteralPath "$bonne.garde" -Destination $bonne
 }
 
+# Noms qui trompent cmd. Le voisin porte le début du nom : c'est lui que « rd » effaçait.
+$NomsPieges = @('a,b', 'a;b', 'a=b', 'R&D', 'a^b', 'a%b%c', 'a(b)', 'a!b', "d'or", 'a b', 'a[b]', 'é,ة')
+Etape 'suppression' {
+  # Chemin sans espace : avec une espace, PowerShell ajoute des guillemets et cache le défaut. Le nom court ne convient
+  # pas, Windows rétablit le nom long : dossier à part, à côté de la racine du test.
+  Verifier 'dossier d''essai sans espace' (-not $Pieges.Contains(' ')) $Pieges
+  [void][IO.Directory]::CreateDirectory($Pieges)
+  foreach ($nom in $NomsPieges) {
+    $base = Join-Path $Pieges "sup$($NomsPieges.IndexOf($nom))"; $r = Join-Path $base $nom
+    $voisin = Join-Path $base ([regex]::Match($nom, '^[^,;=&^%()! ''\[]+').Value); $cible = Join-Path $base 'cible'
+    foreach ($d in @($voisin, $cible)) { [void][IO.Directory]::CreateDirectory($d); Ecrire "$d\temoin.txt" 'intact' }
+    $x = Join-Path $r 'telechargements\x-essai'
+    $long = "\\?\$x\$('l' * 90)\$('m' * 90)\$('n' * 90)"
+    [void][IO.Directory]::CreateDirectory($long); Ecrire "$x\lecture-seule.txt" 'x'; [IO.File]::SetAttributes("$x\lecture-seule.txt", 'ReadOnly, Hidden')
+    [IO.File]::WriteAllText("$long\f.txt", 'x')
+    & "$env:SystemRoot\System32\cmd.exe" /d /c "mklink /J `"$base\lien`" `"$cible`"" | Out-Null
+    [IO.Directory]::Move("$base\lien", "$x\lien")
+    Dans-Le-Kit 'Supprimer-Dossier (Join-Path $Telech ''x-essai'')' $r
+    Verifier "« $nom » : dossier supprimé (chemin long, lecture seule), voisin et cible du lien intacts" ($Code -eq 0 -and -not [IO.Directory]::Exists("\\?\$x") -and (Test-Path -LiteralPath "$voisin\temoin.txt") -and (Test-Path -LiteralPath "$cible\temoin.txt")) $Sortie
+  }
+  # Hors de l'installation, l'installation elle-même, à travers une jonction : refusé
+  $base = Join-Path $Pieges 'sup-garde'; $r = Join-Path $base 'kit'
+  foreach ($d in @("$base\voisin", "$base\kit-2", "$r\donnees")) { [void][IO.Directory]::CreateDirectory($d); Ecrire "$d\temoin.txt" 'intact' }
+  New-Item -ItemType Junction -Path "$r\outils" -Target "$base\voisin" | Out-Null; [void][IO.Directory]::CreateDirectory("$base\voisin\node"); Ecrire "$base\voisin\node\temoin.txt" 'intact'
+  foreach ($c in @('"$Racine\..\voisin"', '"$Racine-2"', '$Racine', '"$Racine\outils\node"')) {
+    Dans-Le-Kit "Supprimer-Dossier $c" $r
+    Verifier "suppression de $c : refusée" ($Code -eq 1 -and $Sortie -match 'suppression refusée' -and @([IO.Directory]::GetFiles("$base\voisin", 'temoin.txt', 'AllDirectories')).Count -eq 2 -and (Test-Path -LiteralPath "$base\kit-2\temoin.txt") -and (Test-Path -LiteralPath "$r\donnees\temoin.txt")) $Sortie
+  }
+  Retirer-Dossier $Pieges
+  $natifs = @((Lire $Script), (Lire $PSCommandPath) | ForEach-Object { [regex]::Matches($_, '(?m)^[^#\r\n]*(/c rd |cmd(\.exe)? /c rd|& npm\.cmd|Invoke-Expression).*$') } | ForEach-Object { $_.Value } | Where-Object { $_ -notmatch 'natifs = ' })
+  Verifier 'plus aucune suppression par cmd ni appel de npm.cmd' ($natifs.Count -eq 0) ($natifs -join "`n")
+}
+
+# Démarrage d'un service : cmd écrit le journal, au bon endroit quel que soit le nom du dossier
+Etape 'lancement' {
+  foreach ($nom in $NomsPieges | Where-Object { $_ -ne 'a[b]' }) {     # crochets : refusés dès l'installation, voir « racine »
+    $r = Join-Path $Essai "lance$($NomsPieges.IndexOf($nom))\$nom"
+    Dans-Le-Kit 'foreach ($d in $Journaux, $Outils) { Nouveau-Dossier $d }; Copy-Item "$env:SystemRoot\System32\whoami.exe" "$Outils\essai.exe"; $l = Lancer ''redis'' $Outils "`"$Outils\essai.exe`" /user"; if (-not $l.WaitForExit(20000)) { throw ''bloqué'' }; Write-Host ([IO.File]::ReadAllText("$Journaux\redis.log"))' $r
+    if ($nom.Contains('%')) { Verifier "« $nom » : lancement refusé, rien d'écrit ailleurs" ($Code -eq 1 -and $Sortie -match 'contient « % »') $Sortie }
+    else { Verifier "« $nom » : programme lancé, journal au bon endroit" ($Code -eq 0 -and $Sortie -match 'S-1-\d') $Sortie }
+  }
+}
+
+Etape 'racine' {
+  $zone = Join-Path $Essai 'racines'; [void][IO.Directory]::CreateDirectory($zone)
+  $telechargement = 'function Invoke-WebRequest { throw ''TELECHARGEMENT'' }; '
+  foreach ($nom in @('a,b', 'a;b', 'a=b', 'R&D', 'a^b', 'a%b', 'a!b', 'a[b]')) {
+    Dans-Le-Kit 'Verifier-Racine' (Join-Path $zone $nom)
+    Verifier "installation dans « $nom » : refusée, dossier conseillé" ($Code -eq 1 -and $Sortie -match 'Racine C:\\wisal' -and -not (Test-Path -LiteralPath (Join-Path $zone $nom))) $Sortie
+  }
+  foreach ($nom in @("kit (d'essai) é", 'محمد')) { Dans-Le-Kit 'Verifier-Racine; Write-Host "RACINE_ACCEPTEE"' (Join-Path $zone $nom); Verifier "installation dans « $nom » : acceptée" ($Code -eq 0 -and $Sortie -match 'RACINE_ACCEPTEE') $Sortie }
+  $arabe = Join-Path $zone 'محمد'; [void][IO.Directory]::CreateDirectory($arabe)
+  Dans-Le-Kit 'Write-Host (($env:Path -split '';'' | Where-Object { $_ -like ''*pgsql\bin'' } | Select-Object -First 1))' $arabe
+  Verifier 'racine en arabe : PostgreSQL appelé par un nom court' ($Code -eq 0 -and $Sortie -match 'pgsql' -and $Sortie -notmatch '[^\x00-\x7F]') $Sortie
+  Dans-Le-Kit 'foreach ($c in "$Journaux\postgres.log", "$Sauvegardes\x.partiel\wisal_dev.dump", $PgDonnees) { Write-Host (Chemin-Postgres $c) }' $arabe
+  Verifier 'racine en arabe : journal, sauvegardes et données désignés par un nom court' ($Code -eq 0 -and $Sortie -notmatch '[^\x00-\x7F]' -and $Sortie -match 'postgres\.log' -and $Sortie -match 'wisal_dev\.dump') $Sortie
+  # Disque sans noms courts : Windows rend alors le nom long
+  $sans = 'function Nom-Court([string]$d) { return $d }; '
+  $neuf = Join-Path $zone 'محمد neuf'
+  Dans-Le-Kit ($sans + 'Verifier-Racine') $neuf
+  Verifier 'dossier arabe neuf sans nom court : refusé, rien ne reste' ($Code -eq 1 -and $Sortie -match 'Racine C:\\wisal' -and -not (Test-Path -LiteralPath $neuf)) $Sortie
+  Dans-Le-Kit ($sans + 'Verifier-Racine') $arabe
+  Verifier 'arabe sans nom court : install refuse avant tout téléchargement' ($Code -eq 1 -and $Sortie -match 'Racine C:\\wisal' -and @(Get-ChildItem -LiteralPath $arabe).Count -eq 0) $Sortie
+  Dans-Le-Kit ($sans + 'Diagnostiquer') $arabe
+  Verifier 'arabe sans nom court : doctor le dit, avec le dossier conseillé' ($Code -eq 1 -and $Sortie -match 'nom court' -and $Sortie -match 'Racine C:\\wisal') $Sortie
+  $occupe = Join-Path $zone 'photos'; [void][IO.Directory]::CreateDirectory($occupe); Ecrire "$occupe\photo.jpg" 'x'
+  Dans-Le-Kit 'Verifier-Racine' $occupe
+  Verifier 'dossier existant qui contient autre chose : refusé' ($Code -eq 1 -and $Sortie -match 'autre chose que Wisal') $Sortie
+  $source = Lire $Script
+  Verifier 'install contrôle le dossier en premier' ($source -match "'installer' \{\r?\n[^\r\n]*\r?\n\s+Verifier-Racine") ''
+}
+
+Etape 'droits-dossier' {
+  # Un parent ouvert à tous les comptes du PC, comme C:\ ; hors du dossier personnel (profil déplacé pour cet essai)
+  $parent = Join-Path $Essai 'disque'; [void][IO.Directory]::CreateDirectory($parent)
+  & icacls.exe $parent /grant '*S-1-5-11:(OI)(CI)M' /Q | Out-Null
+  $r = Join-Path $parent 'wisal'; $profil = $env:USERPROFILE
+  $env:USERPROFILE = Join-Path $Essai 'profil'; [void][IO.Directory]::CreateDirectory($env:USERPROFILE)
+  function Comptes([string]$f) { return @((Get-Acl -LiteralPath $f).Access | ForEach-Object { "$($_.IdentityReference)" } | Select-Object -Unique) }
+  try {
+    Dans-Le-Kit 'Prendre-Verrou; Nouveau-Dossier $DepotBack; foreach ($d in ''wisal-front'', ''wisal-admin'') { Nouveau-Dossier (Join-Path $Depots $d) }; Ecrire-Configuration; Ecrire-Texte "$Journaux\worker.log" ''123456''; $Verrou.Dispose()' $r
+    $moi = [Security.Principal.WindowsIdentity]::GetCurrent().Name; $ouverts = @()
+    foreach ($f in @('', '\kit.json', '\kit.verrou', '\depots\wisal-backend\.env', '\journaux\worker.log')) { $c = @(Comptes "$r$f"); if ($c.Count -ne 1 -or $c[0] -ne $moi) { $ouverts += "$f : $($c -join ', ')" } }
+    Verifier 'dossier neuf hors du profil : .env, codes et dossier lisibles par vous seul' ($Code -eq 0 -and $ouverts.Count -eq 0) ("$Sortie`n" + ($ouverts -join "`n"))
+    # Installation faite par une version précédente du kit
+    $r2 = Join-Path $parent 'ancien'; [void][IO.Directory]::CreateDirectory("$r2\depots\wisal-backend"); Ecrire "$r2\depots\wisal-backend\.env" 'x'
+    Dans-Le-Kit 'Diagnostiquer' $r2
+    Verifier 'ancien dossier ouvert : doctor le signale' ($Code -eq 1 -and $Sortie -match 'lisible par d''autres comptes') $Sortie
+    Dans-Le-Kit 'Prendre-Verrou; $Verrou.Dispose()' $r2
+    $c = @(Comptes "$r2\depots\wisal-backend\.env")
+    Verifier 'ancien dossier ouvert : fermé à la commande suivante, .env compris' ($Code -eq 0 -and $c.Count -eq 1 -and $c[0] -eq $moi) ("$Sortie`n" + ($c -join "`n"))
+  } finally { $env:USERPROFILE = $profil }
+}
+
+Etape 'environnement' {
+  # Première installation : pas encore de code cloné, donc aucune liste de variables à lire
+  $pieges = @{ OPENAI_API_KEY = 'cle-session'; GOOGLE_CLIENT_ID = 'g'; CMI_STORE_KEY = 'c'; EMAIL_FROM = 'e'; DATABASE_URL = 'postgresql://x@db.exemple.test/x'; NODE_OPTIONS = '--no-warnings'; VARIABLE_INCONNUE = 'v'; HTTPS_PROXY = 'http://proxy.exemple.test:1' }
+  $r = Join-Path $Essai 'env neuf'
+  foreach ($n in $pieges.Keys) { [Environment]::SetEnvironmentVariable($n, $pieges[$n], 'Process') }
+  try { Dans-Le-Kit 'foreach ($d in $Journaux, $Donnees) { Nouveau-Dossier $d }; $l = Lancer ''api'' $Donnees "set"; if (-not $l.WaitForExit(20000)) { throw ''bloqué'' }; Write-Host "MANDATAIRE=$env:HTTPS_PROXY"; Write-Host ([IO.File]::ReadAllText("$Journaux\api.log"))' $r }
+  finally { foreach ($n in $pieges.Keys) { [Environment]::SetEnvironmentVariable($n, $null, 'Process') } }
+  $vues = @($pieges.Keys | Where-Object { $Sortie -match "(?m)^$_=" })
+  Verifier 'un service ne reçoit aucune variable de la session' ($Code -eq 0 -and $Sortie -match '(?m)^SystemRoot=' -and $vues.Count -eq 0) ("reçues : $($vues -join ', ')")
+  Verifier 'le mandataire réseau reste utilisable pour télécharger' ($Sortie -match 'MANDATAIRE=http://proxy') $Sortie
+  $f = Join-Path $Essai 'essai.env'; Ecrire $f "A=1`nDATABASE_URL: postgresql://x@db.exemple.test/x`n"
+  Dans-Le-Kit "Write-Host (Lire-Env '$($f -replace , '')').DATABASE_URL"
+  Verifier '.env à la forme « CLE: valeur » : lu comme le fait dotenv' ($Sortie -match 'db\.exemple\.test') $Sortie
+}
+
+Etape 'isolement' {
+  # Le test lui-même : ports de la vraie installation et jonctions refusés
+  $ErrorActionPreference = 'Continue'
+  foreach ($x in @(0, 1000, 60000)) {
+    $r = Join-Path $Essai "ports$x"
+    $t = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Racine $r -DecalagePorts $x -Etapes statique 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    Verifier "-DecalagePorts $x : refusé, rien créé" ($LASTEXITCODE -eq 2 -and $t -match 'Refusé' -and -not (Test-Path -LiteralPath $r)) $t
+  }
+  $r = Join-Path $Essai 'avec-lien'; $c = Join-Path $Essai 'cible-lien'; foreach ($d in $r, $c) { [void][IO.Directory]::CreateDirectory($d) }
+  Ecrire (Join-Path $r $Marque) 'x'; New-Item -ItemType Junction -Path "$r\outils" -Target $c | Out-Null
+  $t = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Racine $r -Etapes statique 2>&1 | ForEach-Object { "$_" }) -join "`n"
+  Verifier 'dossier du test qui contient une jonction : refusé' ($LASTEXITCODE -eq 2 -and $t -match 'lien vers un autre dossier') $t
+  $ErrorActionPreference = 'Stop'
+  $moi = Get-Process -Id $PID; $refus = $false; try { Tuer-Du-Test $moi.Id } catch { $refus = $true }
+  Verifier 'un programme étranger au test n''est jamais arrêté' $refus
+}
+
+Etape 'conservation' {
+  # 12 sauvegardes « avant-migration », et les seules copies de données effacées : celles-ci ne partent jamais
+  $r = Join-Path $Essai 'conservation'; $z = Join-Path $r 'sauvegardes'
+  function Fausse([string]$nom, [string]$motif, [string]$auto) { $d = Join-Path $z $nom; [void][IO.Directory]::CreateDirectory($d); Ecrire "$d\manifeste.json" "{`"format`":1,`"motif`":`"$motif`",`"automatique`":$auto}" }
+  1..12 | ForEach-Object { Fausse ('2021-01-{0:00}_00-00-00-avant-migration' -f $_) 'avant-migration' 'true' }
+  1..12 | ForEach-Object { Fausse ('2020-01-{0:00}_00-00-00-avant-restauration' -f $_) 'avant-restauration' 'true' }
+  Fausse '2020-01-01_00-00-00-avant-reinitialisation' 'avant-reinitialisation' 'true'; Fausse '2020-01-01_00-00-00-manuelle' 'manuelle' 'false'
+  Dans-Le-Kit 'Purger-Sauvegardes' $r
+  $noms = @(Get-ChildItem -LiteralPath $z -Directory | ForEach-Object { $_.Name })
+  Verifier '10 « avant-migration » gardées' (@($noms -like '*-avant-migration').Count -eq 10 -and $noms -notcontains '2021-01-01_00-00-00-avant-migration') ($noms -join "`n")
+  Verifier 'avant restauration, avant remise à zéro et manuelles : jamais supprimées' (@($noms -like '2020-*').Count -eq 14) ($noms -join "`n")
+}
+
 if (-not $Rapide) {
 # ================================================================ 2. installation
 # Avec -ModulesDe, npm ci ne doit jamais partir : sans dépendances reprises, l'étape s'arrête
@@ -230,7 +396,7 @@ function Exiger-Modules {
 Etape 'preparation' {
   [void][IO.Directory]::CreateDirectory($Outils)
   if ($OutilsDe) {
-    foreach ($o in @('node', 'git', 'pgsql', 'redis')) { if (-not (Test-Path -LiteralPath (Join-Path $Outils $o))) { New-Item -ItemType Junction -Path (Join-Path $Outils $o) -Target (Join-Path $OutilsDe $o) | Out-Null } }
+    foreach ($o in @('node', 'git', 'pgsql', 'redis')) { & robocopy.exe (Join-Path $OutilsDe $o) (Join-Path $Outils $o) /E /XJ /MT:8 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw "copie de $o" } }
   }
   if ($ArchivesDe -and -not $OutilsDe) { & robocopy.exe $ArchivesDe (Join-Path $Racine 'telechargements') *.zip *.tar.gz /NFL /NDL /NJH /NJS /NP | Out-Null }
   Dans-Le-Kit 'Nouveau-Dossier $Racine; Installer-Outils; Cloner-Depots'
@@ -262,6 +428,12 @@ Etape 'preparation' {
   Verifier 'mise à jour : plus aucun fichier en CRLF' ($Code -eq 0 -and $eol.Count -eq 0) $Sortie
   Verifier 'mise à jour : dépôt propre et à jour' (-not (& $git -C $Back status --porcelain) -and (& $git -C $Back rev-parse HEAD) -eq (& $git -C $Back rev-parse origin/main))
 
+  # Reprise des fins de ligne coupée entre l'effacement et la remise : la commande suivante la termine
+  & $git -C $Back config --unset core.autocrlf
+  foreach ($f in 'package.json', 'src\server.ts') { [IO.File]::Delete((Join-Path $Back $f)) }
+  Dans-Le-Kit 'Cloner-Depots'
+  Verifier 'reprise des fins de ligne coupée : terminée à la commande suivante' ($Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $Back 'src\server.ts')) -and "$(& $git -C $Back config core.autocrlf)" -eq 'false') $Sortie
+
   if ($ModulesDe) {
     $verif = Join-Path $Racine 'essai\modules.cjs'
     Ecrire $verif @'
@@ -272,10 +444,15 @@ console.log(manque.slice(0, 5).join(' '));
 process.exit(manque.length ? 1 : 0);
 '@
     foreach ($d in @('wisal-backend', 'wisal-front', 'wisal-admin')) {
-      $de = Join-Path $ModulesDe "$d\node_modules"; $vers = Join-Path $Racine "depots\$d"
+      $vers = Join-Path $Racine "depots\$d"; $temoin = "$vers\node_modules\.wisal-verrou"
+      if ((Test-Path -LiteralPath $temoin) -and (Lire $temoin).Trim() -eq (Get-FileHash -LiteralPath (Join-Path $vers 'package-lock.json')).Hash) { continue }
       # Les paquets installés doivent couvrir tout le verrou du code cloné, aux mêmes versions (des paquets en plus ne gênent pas)
-      $manque = @(& (Join-Path $Outils 'node\node.exe') $verif (Join-Path $vers 'package-lock.json') (Join-Path $de '.package-lock.json'))
-      if ($LASTEXITCODE -ne 0) { throw "$d : dépendances non reprises, elles ne correspondent pas au code cloné ($($manque -join ' '))" }
+      $de = ''
+      foreach ($m in $ModulesDe) {
+        $manque = @(& (Join-Path $Outils 'node\node.exe') $verif (Join-Path $vers 'package-lock.json') (Join-Path $m "$d\node_modules\.package-lock.json"))
+        if ($LASTEXITCODE -eq 0) { $de = Join-Path $m "$d\node_modules"; break }
+      }
+      if (-not $de) { throw "$d : dépendances non reprises, elles ne correspondent pas au code cloné ($($manque -join ' '))" }
       & robocopy.exe $de "$vers\node_modules" /E /SL /MT:8 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
       if ($LASTEXITCODE -ge 8) { throw "copie de $de" }
       Ecrire "$vers\node_modules\.wisal-verrou" (Get-FileHash -LiteralPath (Join-Path $vers 'package-lock.json')).Hash.ToLowerInvariant()
@@ -344,7 +521,7 @@ Etape 'worker' {
 
 Etape 'arret-brutal' {
   Wisal start
-  foreach ($p in $PortsKit) { Tuer (Numero $p) }
+  foreach ($p in $PortsKit) { Tuer-Du-Test (Numero $p) }
   Processus-Worker | ForEach-Object { Tuer $_.ProcessId }
   Start-Sleep -Seconds 5
   Wisal demarrer
@@ -524,40 +701,107 @@ Etape 'restauration-interrompue' {
   Verifier 'tout tourne après ce retour' ($Code -eq 0) $Sortie
 }
 
+# Suit la consigne affichée, à la lettre : la commande est lue à l'écran, rien n'est réparé par le test
+function Nombre-Sauvegardes { if (Test-Path -LiteralPath $Sauvegardes) { return @(Get-ChildItem -LiteralPath $Sauvegardes -Directory).Count }; return 0 }
+function Suivre-Consigne {
+  $ligne = [regex]::Match($Sortie, '(?m)version précédente :\s*\n\s*wisal ([^\r\n]+?)\s*$').Groups[1].Value
+  if (-not $ligne) { Verifier 'une commande de retour est affichée' $false $Sortie; return }
+  $mots = @($ligne -split '\s+')
+  Wisal @mots @args
+}
 Etape 'migrations' {
   Wisal start
   $git = Join-Path $Outils 'git\cmd\git.exe'
   $journal = Join-Path $Back 'drizzle\meta\_journal.json'
+  $bon = "$(& $git -C $Back rev-parse HEAD)"
   Wisal migrate
   Verifier 'migrate sans rien à faire : pas de sauvegarde' ($Code -eq 0 -and $Sortie -match 'déjà à jour' -and $Sortie -notmatch 'avant-migration') $Sortie
-  function Ajouter-Migration([int]$rang, [string]$sql) {
+  function Nouvelle-Version([int]$rang, [string]$sql) {
+    # Comme après « mettre-a-jour » : un commit de plus, copie de travail propre
     $j = Lire $journal | ConvertFrom-Json
     $j.entries += [pscustomobject]@{ idx = $j.entries.Count; version = '7'; when = [long]$j.entries[-1].when + 1000; tag = "9${rang}_essai"; breakpoints = $true }
     Ecrire $journal ($j | ConvertTo-Json -Depth 5)
     Ecrire (Join-Path $Back "drizzle\9${rang}_essai.sql") $sql
+    & $git -C $Back add --all drizzle src
+    & $git -C $Back -c user.name=essai -c user.email=essai@essai.test commit --quiet -m "essai $rang"
   }
+  $marque = "migre$(Get-Random -Maximum 99999)"
+  $r = Node-Back ($CodeVraiCompte -replace 'NOM', $marque -replace 'CODE0000', ('M' + (Get-Random -Minimum 1000000 -Maximum 9999999)))
+  Verifier 'compte ajouté avant les mises à jour' ($r -match '(?m)^ANNONCE [0-9a-f-]{36}') $r
+
   try {
-    Ajouter-Migration 1 'CREATE TABLE essai_kit (id int);'
-    Wisal doctor
-    Verifier 'doctor annonce la migration en attente' ($Sortie -match '1 migration\(s\) en attente') $Sortie
-    Wisal migrate
-    Verifier 'migrate : sauvegarde automatique, puis schéma à jour' ($Code -eq 0 -and $Sortie -match 'avant-migration' -and (Sql 'wisal_dev' "SELECT count(*) FROM pg_tables WHERE tablename = 'essai_kit'") -eq '1') $Sortie
-    $ancienne = Derniere-Sauvegarde 'avant-migration'
-    Verifier 'API et worker relancés' ((Numero $PortApi) -ne 0 -and @(Processus-Worker).Count -eq 1)
-    Wisal backup
-    $recente = Derniere-Sauvegarde 'manuelle'
-    Ajouter-Migration 2 'CREATE TABLE essai_kit (id int);'
-    Wisal migrate
-    Verifier 'migration ratée : code 1 et commande de retour affichée' ($Code -eq 1 -and $Sortie -match 'wisal restore -Fichier \S+avant-migration') $Sortie
-    Verifier 'migration ratée : API non relancée' ((Numero $PortApi) -eq 0)
-  } finally {
-    & $git -C $Back checkout --quiet -- drizzle; Remove-Item -Path (Join-Path $Back 'drizzle\9*_essai.sql') -ErrorAction SilentlyContinue
-  }
-  Wisal restore -Fichier $recente -Oui
+  # 1. Migration ratée : la base ne change pas, seul le code revient
+  Nouvelle-Version 1 'CREATE TABLE users (id int);'
+  $avant = Nombre-Sauvegardes
+  Wisal start
+  Verifier 'migration ratée : code 1, données dites intactes, API non relancée' ($Code -eq 1 -and $Sortie -match 'données sont intactes' -and (Numero $PortApi) -eq 0) $Sortie
+  Wisal start; Wisal migrate
+  Verifier 'trois échecs de suite : une seule sauvegarde' ($Code -eq 1 -and (Nombre-Sauvegardes) -eq $avant + 1 -and $Sortie -match 'sauvegarde déjà faite') $Sortie
+  Suivre-Consigne
+  Verifier 'consigne suivie : WISAL_RETOUR_OK' ($Code -eq 0 -and $Sortie -match 'WISAL_RETOUR_OK') $Sortie
+  Wisal status
+  Verifier 'après la consigne, tout tourne' ($Code -eq 0) $Sortie
+  Verifier 'code d''avant et données d''avant' ("$(& $git -C $Back rev-parse HEAD)" -eq $bon -and (Sql 'wisal_dev' "SELECT count(*) FROM users WHERE email = '$marque@essai.test'") -eq '1')
+  Verifier 'les commits faits sur ce PC restent dans une branche' ("$(& $git -C $Back branch --list 'avant-retour-*')" -ne '')
+  Wisal revenir
+  Verifier 'revenir sans mise à jour ratée : rien à annuler' ($Code -eq 1 -and $Sortie -match 'rien à annuler') $Sortie
+
+  # 2. Migration réussie, mais l'API ne démarre plus : le code et les données reviennent ensemble
+  $serveur = Join-Path $Back 'src\server.ts'; Ecrire $serveur ("throw new Error('version cassée');`n" + (Lire $serveur))
+  Nouvelle-Version 2 'CREATE TABLE essai_kit (id int);'
+  Wisal doctor
+  Verifier 'doctor annonce la migration en attente' ($Sortie -match '1 migration\(s\) en attente') $Sortie
+  Wisal start
+  Verifier 'API cassée après migration : code 1 et consigne affichée' ($Code -eq 1 -and $Sortie -match 'wisal revenir' -and (Sql 'wisal_dev' "SELECT count(*) FROM pg_tables WHERE tablename = 'essai_kit'") -eq '1') $Sortie
+  $affichee = $Sortie
+  Suivre-Consigne
+  Verifier 'données à remplacer : confirmation demandée, rien changé sans elle' ($Code -eq 1 -and $Sortie -match 'annulé' -and "$(& $git -C $Back rev-parse HEAD)" -ne $bon) $Sortie
+  $script:Sortie = $affichee
+  Suivre-Consigne -Oui
+  Verifier 'consigne suivie et confirmée : WISAL_RETOUR_OK' ($Code -eq 0 -and $Sortie -match 'WISAL_RETOUR_OK') $Sortie
+  Wisal status
+  Verifier 'tout tourne, code et données d''avant' ($Code -eq 0 -and "$(& $git -C $Back rev-parse HEAD)" -eq $bon -and (Sql 'wisal_dev' "SELECT count(*) FROM pg_tables WHERE tablename = 'essai_kit'") -eq '0' -and (Sql 'wisal_dev' "SELECT count(*) FROM users WHERE email = '$marque@essai.test'") -eq '1') $Sortie
+  Wisal restore -Fichier (Derniere-Sauvegarde 'avant-restauration') -Oui
   Verifier 'sauvegarde d''un code plus récent : refusée' ($Code -eq 1 -and $Sortie -match 'version plus récente') $Sortie
-  Wisal restore -Fichier $ancienne -Oui
-  Verifier 'retour à l''état d''avant migration' ($Code -eq 0 -and (Sql 'wisal_dev' "SELECT count(*) FROM pg_tables WHERE tablename = 'essai_kit'") -eq '0') $Sortie
-  Retirer-Dossier (Join-Path $Sauvegardes $recente)
+
+  # 3. Migration réussie, tout démarre
+  Nouvelle-Version 3 'CREATE TABLE essai_kit (id int);'
+  Wisal migrate
+  Verifier 'migrate : sauvegarde automatique, puis schéma à jour' ($Code -eq 0 -and $Sortie -match 'avant-migration' -and (Sql 'wisal_dev' "SELECT count(*) FROM pg_tables WHERE tablename = 'essai_kit'") -eq '1') $Sortie
+  Verifier 'API et worker relancés' ((Numero $PortApi) -ne 0 -and @(Processus-Worker).Count -eq 1)
+  Wisal revenir -Oui
+  Verifier 'revenir après une migration réussie : code et données d''avant' ($Code -eq 0 -and "$(& $git -C $Back rev-parse HEAD)" -eq $bon -and (Sql 'wisal_dev' "SELECT count(*) FROM pg_tables WHERE tablename = 'essai_kit'") -eq '0') $Sortie
+  } finally { & $git -C $Back reset --quiet --hard $bon }      # seulement pour les étapes suivantes, si un contrôle a échoué
+}
+
+Etape 'base-vide' {
+  Wisal start
+  Wisal backup
+  $sauve = Derniere-Sauvegarde 'manuelle'; $comptes = Sql 'wisal_dev' 'SELECT count(*) FROM users'; $fichiers = Etat-Fichiers
+  function Vider([string[]]$bases) { Wisal stop; Dans-Le-Kit "Demarrer-Service 'postgres'; foreach (`$b in '$($bases -join "','")') { Supprimer-Base `$b }" }
+  function Est-Revenu { return $Code -eq 0 -and $Sortie -match 'WISAL_RESTAURATION_OK' -and (Sql 'wisal_dev' 'SELECT count(*) FROM users') -eq $comptes -and (Etat-Fichiers) -eq $fichiers }
+  Vider 'wisal_dev'; Dans-Le-Kit "Creer-Base 'wisal_dev'"
+  Wisal backup
+  Verifier 'base sans schéma : backup le dit' ($Code -eq 1 -and $Sortie -match 'base est vide') $Sortie
+  Wisal restore -Fichier $sauve -Oui
+  Verifier 'base sans schéma : restore remet tout' (Est-Revenu) $Sortie
+  Verifier 'fichiers encore présents copiés avant d''être remplacés' (@(Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '*-avant-restauration-brute').Count -eq 1) $Sortie
+  Vider 'wisal_dev', 'openfga'
+  Wisal restore -Fichier $sauve -Oui
+  Verifier 'les deux bases absentes : restore remet tout' (Est-Revenu) $Sortie
+  Sql 'wisal_dev' 'DROP TABLE users CASCADE' | Out-Null
+  Wisal reset-demo -Oui
+  Verifier 'base incomplète : reset-demo refuse et dit quoi faire' ($Code -eq 1 -and $Sortie -match 'reset-demo -Complet') $Sortie
+  Wisal restore -Fichier $sauve -Oui
+  Verifier 'base incomplète : restore remet tout' (Est-Revenu) $Sortie
+  Vider 'wisal_dev', 'openfga'
+  Wisal reset-demo -Complet -Oui
+  Verifier 'bases absentes : reset-demo -Complet réussit' ($Code -eq 0 -and $Sortie -match 'WISAL_REINITIALISATION_OK' -and [int](Sql 'wisal_dev' 'SELECT count(*) FROM users WHERE is_example') -gt 0) $Sortie
+  Vider 'wisal_dev', 'openfga'
+  Wisal reset-demo -Oui
+  Verifier 'bases absentes : reset-demo réussit' ($Code -eq 0 -and $Sortie -match 'WISAL_REINITIALISATION_OK' -and [int](Sql 'openfga' 'SELECT count(*) FROM tuple') -gt 0) $Sortie
+  Wisal restore -Fichier $sauve -Oui
+  Verifier 'retour aux données de départ' (Est-Revenu) $Sortie
 }
 
 # ================================================================ 5. données d'exemple
@@ -589,17 +833,6 @@ Etape 'remise-a-neuf' {
   Verifier 'remise à zéro réversible : le vrai compte revient' ($Code -eq 0 -and (Sql 'wisal_dev' "SELECT count(*) FROM users WHERE email = '$marque@essai.test'") -eq '1') $Sortie
 }
 
-Etape 'conservation' {
-  # 12 fausses sauvegardes automatiques anciennes et une manuelle : 10 automatiques restent, la manuelle aussi
-  1..12 | ForEach-Object { $d = Join-Path $Sauvegardes ('2020-01-{0:00}_00-00-00-avant-migration' -f $_); [void][IO.Directory]::CreateDirectory($d); Ecrire "$d\manifeste.json" '{"format":1,"automatique":true}' }
-  $m = Join-Path $Sauvegardes '2020-01-01_00-00-00-manuelle'; [void][IO.Directory]::CreateDirectory($m); Ecrire "$m\manifeste.json" '{"format":1,"automatique":false}'
-  Dans-Le-Kit 'Purger-Sauvegardes (Join-Path $Sauvegardes ''2020-01-01_00-00-00-avant-migration'') '''''
-  $auto = @(Get-ChildItem -LiteralPath $Sauvegardes -Directory | Where-Object { $_.Name -notlike '*-manuelle' })
-  Verifier '10 automatiques gardées, plus celle à restaurer' ($auto.Count -eq 11 -and $auto.Name -contains '2020-01-01_00-00-00-avant-migration') ($auto.Name -join "`n")
-  Verifier 'sauvegarde manuelle jamais supprimée' (Test-Path -LiteralPath $m)
-  Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '2020-*' | ForEach-Object { Retirer-Dossier $_.FullName }
-}
-
 Etape 'tests-api' {
   Wisal test -Backend -Filtre tests/sante.test.ts
   Verifier 'test -Backend (un fichier) : WISAL_TEST_BACKEND_OK' ($Code -eq 0 -and $Sortie -match 'WISAL_TEST_BACKEND_OK') $Sortie
@@ -627,7 +860,7 @@ Etape 'mise-a-jour' {
   # Arrêt par le kit, puis contrôle : seuls les processus de cette racine sont concernés
   if (Test-Path -LiteralPath (Join-Path $Racine 'depots')) { Wisal stop; Verifier 'arrêt final : plus rien ne tourne' (Rien-Ne-Tourne) $Sortie }
   if (-not $Garder) {
-    if (Test-Path -LiteralPath $Outils) { Get-ChildItem -LiteralPath $Outils -Directory -Force | Where-Object { $_.LinkType -eq 'Junction' } | ForEach-Object { [IO.Directory]::Delete($_.FullName, $false) } }
+    Retirer-Dossier $Pieges
     Retirer-Dossier $Racine
   }
 }

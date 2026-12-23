@@ -20,6 +20,7 @@
     wisal reset-demo    (reinitialiser)  remet les données d'exemple à neuf ; -Complet efface tout
     wisal test          (tester)         contrôle le kit lancé ; -Backend : tests de l'API ; -Kit : tests du kit
     wisal mettre-a-jour (update)         récupère la dernière version du code
+    wisal revenir       (rollback)       après une mise à jour ratée : remet le code d'avant, et les données si besoin
 
   Options communes : -Racine <dossier> et -DecalagePorts <n> (pour une seconde installation sur le même PC).
 
@@ -30,9 +31,9 @@
 #>
 param(
   [Parameter(Position = 0)]
-  [ValidateSet('installer', 'demarrer', 'arreter', 'etat', 'admin', 'mettre-a-jour', 'aide',
+  [ValidateSet('installer', 'demarrer', 'arreter', 'etat', 'admin', 'mettre-a-jour', 'revenir', 'aide',
     'diagnostic', 'journaux', 'migrer', 'exemples', 'sauvegarder', 'restaurer', 'reinitialiser', 'tester',
-    'install', 'start', 'stop', 'status', 'update', 'help',
+    'install', 'start', 'stop', 'status', 'update', 'rollback', 'help',
     'doctor', 'logs', 'migrate', 'seed', 'backup', 'restore', 'reset-demo', 'test')]
   [string]$Action = 'aide',
   [string]$Racine,
@@ -49,7 +50,7 @@ $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest est 10x plus lent
 
 # Noms anglais -> noms français (les seuls utilisés plus bas)
 $Synonymes = @{
-  'install' = 'installer'; 'start' = 'demarrer'; 'stop' = 'arreter'; 'status' = 'etat'; 'update' = 'mettre-a-jour'; 'help' = 'aide'
+  'install' = 'installer'; 'start' = 'demarrer'; 'stop' = 'arreter'; 'status' = 'etat'; 'update' = 'mettre-a-jour'; 'rollback' = 'revenir'; 'help' = 'aide'
   'doctor' = 'diagnostic'; 'logs' = 'journaux'; 'migrate' = 'migrer'; 'seed' = 'exemples'; 'backup' = 'sauvegarder'
   'restore' = 'restaurer'; 'reset-demo' = 'reinitialiser'; 'test' = 'tester'
 }
@@ -95,7 +96,8 @@ function Chemin-Complet([string]$c) { return [IO.Path]::GetFullPath($c.Trim('"',
 
 $RacineParDefaut = Chemin-Complet (Join-Path $env:USERPROFILE 'wisal-local')
 if ($Racine) { $Racine = Chemin-Complet $Racine } else { $Racine = $RacineParDefaut }
-$EstRacineParDefaut = $Racine -eq $RacineParDefaut
+# -Oui (sans confirmation) n'est accepté que dans un dossier créé par tests\tester-kit-local.ps1
+$EstEssai = Test-Path -LiteralPath (Join-Path $Racine 'essai-du-kit.txt')
 
 $FichierKit = Join-Path $Racine 'kit.json'
 $Decalage = $DecalagePorts
@@ -123,6 +125,8 @@ $EcouteLocale = Join-Path $Donnees 'ecoute-locale.cjs'
 $DossierAvant = Join-Path $Donnees 'avant'                  # état d'avant la dernière restauration
 $DossierPrepa = Join-Path $Donnees 'restauration'           # restauration en préparation
 $FichierBascule = Join-Path $Racine 'bascule.json'          # présent seulement pendant une bascule
+$FichierCode = Join-Path $Donnees 'code-valide.json'        # code du dernier démarrage réussi (« wisal revenir »)
+$FichierEchec = Join-Path $Donnees 'migration-en-echec.json'  # sauvegarde déjà faite pour la migration qui échoue
 $AncienneListe = Join-Path $Racine 'processus.txt'          # écrit par les versions précédentes du kit
 
 $Proprietaire = 'bicher20'
@@ -167,12 +171,37 @@ function Muet([string]$quoi, [scriptblock]$bloc) {
 
 function Nouveau-Dossier([string]$d) { if (-not (Test-Path -LiteralPath $d)) { [void][IO.Directory]::CreateDirectory($d) } }
 
-# Suppression qui ne suit jamais une jonction : « rd » retire le lien, pas le contenu de sa cible
+# Suppression par l'API de Windows, sans « cmd » : le chemin est pris tel quel, quels que soient ses caractères (« rd »
+# coupait « C:\data,wisal » à la virgule et effaçait C:\data). « \\?\ » accepte les chemins longs. Une jonction ou un lien
+# est retiré lui-même, sa cible n'est jamais ouverte. Fonction reprise telle quelle par tests\tester-kit-local.ps1.
+function Supprimer-Arbre([string]$d) {
+  $base = '\\?\' + $d
+  if (-not [IO.Directory]::Exists($base)) { return }
+  $lien = [IO.FileAttributes]::ReparsePoint; $seul = [IO.FileAttributes]::ReadOnly
+  $racineArbre = New-Object IO.DirectoryInfo $base
+  if ($racineArbre.Attributes -band $lien) { [IO.Directory]::Delete($base, $false); return }
+  $aVoir = New-Object 'Collections.Generic.Stack[IO.DirectoryInfo]'; $aVoir.Push($racineArbre)
+  $dossiers = New-Object 'Collections.Generic.List[IO.DirectoryInfo]'
+  while ($aVoir.Count) {
+    $courant = $aVoir.Pop(); $dossiers.Add($courant)
+    foreach ($x in $courant.GetFileSystemInfos()) {
+      if ($x.Attributes -band $seul) { $x.Attributes = [IO.FileAttributes]::Normal }
+      if ($x -isnot [IO.DirectoryInfo]) { [IO.File]::Delete($x.FullName) }
+      elseif ($x.Attributes -band $lien) { [IO.Directory]::Delete($x.FullName, $false) }
+      else { $aVoir.Push($x) }
+    }
+  }
+  for ($i = $dossiers.Count - 1; $i -ge 0; $i--) { [IO.Directory]::Delete($dossiers[$i].FullName, $false) }
+}
+
 function Supprimer-Dossier([string]$d) {
-  if (-not (Test-Path -LiteralPath $d)) { return }
-  if ((Get-Item -LiteralPath $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($d, $false); return }
-  Natif { & cmd.exe /d /c rd /s /q "$d" 2>&1 | Out-Null }
-  if (Test-Path -LiteralPath $d) { Echec "impossible de supprimer $d (fichier ouvert par un autre programme ?)" }
+  # Seulement ce qui est à l'intérieur de cette installation, et jamais à travers une jonction
+  $d = [IO.Path]::GetFullPath($d).TrimEnd('\')
+  if (-not $d.StartsWith("$Racine\", [StringComparison]::OrdinalIgnoreCase)) { Echec "suppression refusée, $d n'est pas dans $Racine." }
+  for ($parent = [IO.Path]::GetDirectoryName($d); $parent.Length -gt $Racine.Length; $parent = [IO.Path]::GetDirectoryName($parent)) {
+    if ([IO.Directory]::Exists($parent) -and ([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint)) { Echec "suppression refusée, $parent est un lien vers un autre dossier." }
+  }
+  try { Supprimer-Arbre $d } catch { Echec "impossible de supprimer $d : $($_.Exception.GetBaseException().Message)" }
 }
 
 function Ecrire-Texte([string]$f, [string[]]$lignes) {
@@ -197,41 +226,101 @@ function Lire-Fichier-Ouvert([string]$f) {
   return ($texte -replace '\x1b\[[0-9;]*m', '')
 }
 
-# PostgreSQL échoue si son propre chemin contient un accent (« invalid byte sequence », constaté le 23/12/2026 : un
-# profil Windows « Rédouane » suffit). On lui donne alors le nom court du même dossier (KITESS~1), sans accent.
+# PostgreSQL et ses outils échouent si un chemin contient un accent ou de l'arabe (constaté le 23/12/2026 : un profil
+# Windows « Rédouane » ou « محمد » suffit). On leur donne le nom court du même dossier (KITESS~1), sans ces lettres.
+function Nom-Court([string]$dossier) { return (New-Object -ComObject Scripting.FileSystemObject).GetFolder($dossier).ShortPath }
 function Chemin-Postgres([string]$c) {
   if ($c -notmatch '[^\x20-\x7E]') { return $c }
-  if (-not (Test-Path -LiteralPath $Racine)) { return $c }
-  $court = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($Racine).ShortPath
-  if ($court -match '[^\x20-\x7E]') { Echec "PostgreSQL n'accepte pas les accents du chemin $Racine. Choisissez un autre dossier, par exemple : wisal install -Racine C:\wisal" }
-  return $court + $c.Substring($Racine.Length)
+  $base = $Racine
+  if ($c -ne $Racine -and -not $c.StartsWith("$Racine\", [StringComparison]::OrdinalIgnoreCase)) { $base = [IO.Path]::GetDirectoryName($c) }
+  # Dossier pas encore créé : on juge le plus proche parent qui existe
+  while (-not [IO.Directory]::Exists($base)) { $base = [IO.Path]::GetDirectoryName($base) }
+  $court = Nom-Court $base
+  if ($court -match '[^\x20-\x7E]') { Echec "PostgreSQL n'accepte pas les lettres accentuées ou arabes du chemin $base, et ce disque ne fournit pas de nom court. Installez dans un autre dossier : wisal install -Racine C:\wisal" }
+  return $court.TrimEnd('\') + $c.Substring($base.TrimEnd('\').Length)
+}
+
+# Contrôles faits avant tout téléchargement, et par « wisal doctor »
+function Defauts-Racine {
+  $defauts = @()
+  # Mêmes précautions que les installateurs connus : ces caractères sont mal transmis par cmd, npm ou la variable PATH
+  $refuses = @([regex]::Matches($Racine.Substring(2), "[^\p{L}\p{M}\p{N} \\._()'~-]") | ForEach-Object { $_.Value } | Select-Object -Unique)
+  if ($Racine -notmatch '^[A-Za-z]:\\.') { $defauts += "$Racine n'est pas un dossier d'un disque de ce PC" }
+  elseif ($refuses.Count) { $defauts += "le chemin $Racine contient $($refuses -join ' ') : ces caractères ne sont pas acceptés" }
+  else {
+    $disque = New-Object IO.DriveInfo ($Racine.Substring(0, 3))
+    if (-not $disque.IsReady) { $defauts += "le disque $($disque.Name) n'est pas disponible" }
+    elseif ($disque.DriveFormat -notin @('NTFS', 'ReFS')) { $defauts += "le disque $($disque.Name) est en $($disque.DriveFormat) : il ne sait pas protéger vos clés, il faut un disque NTFS" }
+    try { Chemin-Postgres $Racine | Out-Null } catch { $defauts += $_.Exception.Message }
+  }
+  return $defauts
+}
+
+function Verifier-Racine {
+  $defauts = @(Defauts-Racine)
+  if ($defauts.Count) { Echec "$($defauts -join "`n")`nRien n'a été installé. Dossier conseillé : wisal install -Racine C:\wisal" }
+  if (-not (Test-Path -LiteralPath $Racine)) {
+    if ($Racine -notmatch '[^\x20-\x7E]') { return }
+    # Le nom court n'existe qu'une fois le dossier créé : on le crée, vide, et on le retire s'il ne convient pas
+    Nouveau-Dossier $Racine
+    try { Chemin-Postgres $Racine | Out-Null; Ajouter-Chemins } catch { [IO.Directory]::Delete($Racine, $false); Echec "$($_.Exception.Message)`nRien n'a été installé." }
+    return
+  }
+  # Un dossier existant qui n'est pas une installation : « -Racine C:\R&D » tapé sans guillemets arrive ici sous la forme C:\R
+  $connu = @('kit.json', 'essai-du-kit.txt', 'outils', 'depots') | Where-Object { Test-Path -LiteralPath (Join-Path $Racine $_) }
+  if (-not $connu -and @(Get-ChildItem -LiteralPath $Racine -Force | Select-Object -First 1).Count) { Echec "$Racine existe déjà et contient autre chose que Wisal. Choisissez un dossier neuf." }
+}
+
+# Hors de votre dossier personnel, un dossier neuf hérite des droits du disque : les autres comptes du PC pourraient lire
+# les clés et les codes, et remplacer les programmes. Comptes admis : vous, le système et les administrateurs.
+function Racine-Ouverte {
+  if ("$Racine\".StartsWith("$($env:USERPROFILE.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  $admis = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4')
+  $regles = [IO.Directory]::GetAccessControl($Racine).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+  return @($regles | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and $admis -notcontains $_.IdentityReference.Value }).Count -gt 0
+}
+function Fermer-Racine {
+  if (-not (Racine-Ouverte)) { return }
+  $admis = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544')
+  if ($admis -notcontains [IO.Directory]::GetAccessControl($Racine).GetOwner([Security.Principal.SecurityIdentifier]).Value) { Echec "$Racine appartient à un autre compte de ce PC : choisissez un autre dossier." }
+  Limiter-A-Moi $Racine
+  Info "$Racine : accès limité à votre compte Windows"
 }
 
 function Ajouter-Chemins {
   foreach ($c in @('openfga', 'redis', 'pgsql\bin', 'gh\bin', 'git\cmd', 'node')) {
     $c = Join-Path $Outils $c
+    # psql et pg_dump écrivent une erreur si leur propre dossier est en arabe ; un nom court absent est signalé ailleurs
+    if ($c -like '*\pgsql\bin') { try { $c = Chemin-Postgres $c } catch { } }
     if (($env:Path -split ';') -notcontains $c) { $env:Path = "$c;$env:Path" }
   }
 }
 
-# dotenv ne remplace pas une variable déjà définie : une variable DATABASE_URL de la session Windows ferait travailler
-# les scripts sur une autre base que celle du .env contrôlé. On retire donc de ce processus tout ce que l'API sait lire.
+# dotenv ne remplace pas une variable déjà définie : une variable DATABASE_URL ou OPENAI_API_KEY de la session Windows
+# l'emporterait sur le .env contrôlé. On ne garde donc que les variables de Windows ; l'API lit le reste dans son .env.
+$VariablesWindows = '^(ALLUSERSPROFILE|APPDATA|CommonProgram(Files|W6432).*|COMPUTERNAME|ComSpec|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|OS|Path|PATHEXT|PROCESSOR_\w+|ProgramData|Program(Files|W6432).*|PSModulePath|PUBLIC|SESSIONNAME|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN\w*|USERNAME|USERPROFILE|windir)$'
+# Réglages du réseau de l'entreprise : utiles pour télécharger (git, npm), jamais transmis aux services ni aux scripts de l'API
+$VariablesReseau = '^(HTTPS?_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|GIT_SSL_\w+|GH_TOKEN|GITHUB_TOKEN|npm_config_\w+)$'
 function Nettoyer-Environnement {
-  $noms = @('DATABASE_URL', 'TEST_DATABASE_URL', 'REDIS_URL', 'NODE_ENV', 'NODE_OPTIONS', 'PORT', 'HOST', 'HOSTNAME', 'STORAGE_LOCAL_ROOT', 'WEB_URL',
-    'ADMIN_URL', 'JWT_SECRET', 'TOKEN_PEPPER', 'RESEND_API_KEY', 'DEMO_DATA_ALLOWED', 'DEMO_ACCOUNTS_FILE')
-  $contrat = Join-Path $DepotBack 'env.schema.json'
-  if (Test-Path -LiteralPath $contrat) {
-    $noms += [regex]::Matches([IO.File]::ReadAllText($contrat), '"([A-Z][A-Z0-9_]{2,})"') | ForEach-Object { $_.Groups[1].Value }
+  foreach ($n in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+    if ($n -notmatch $VariablesWindows -and $n -notmatch $VariablesReseau) { [Environment]::SetEnvironmentVariable($n, $null, 'Process') }
   }
-  $noms += Get-ChildItem Env: | Where-Object { $_.Name -match '^(PG[A-Z]+|OPENFGA_\w+|NEXT_PUBLIC_\w+)$' } | ForEach-Object { $_.Name }
-  foreach ($n in ($noms | Select-Object -Unique)) { [Environment]::SetEnvironmentVariable($n, $null, 'Process') }
+  $env:PSModulePath = "$PSHOME\Modules"   # lancé depuis PowerShell 7, ce chemin désignerait des modules incompatibles
   $env:PGCLIENTENCODING = 'UTF8'
   $env:LC_MESSAGES = 'C'          # messages de PostgreSQL en anglais : les accents seraient illisibles à l'écran
   $env:NEXT_TELEMETRY_DISABLED = '1'
 }
+function Sans-Reseau([scriptblock]$bloc) {
+  $gardees = @{}
+  foreach ($n in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+    if ($n -match $VariablesReseau) { $gardees[$n] = [Environment]::GetEnvironmentVariable($n); [Environment]::SetEnvironmentVariable($n, $null, 'Process') }
+  }
+  try { & $bloc } finally { foreach ($n in $gardees.Keys) { [Environment]::SetEnvironmentVariable($n, $gardees[$n], 'Process') } }
+}
 
 function Prendre-Verrou {
   Nouveau-Dossier $Racine
+  Fermer-Racine            # avant d'y écrire quoi que ce soit
   try { $script:Verrou = New-Object IO.FileStream((Join-Path $Racine 'kit.verrou'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
   catch [IO.IOException] { Echec 'une autre commande du kit est en cours. Attendez qu''elle se termine, puis recommencez.' }
   foreach ($d in @($Journaux, $Donnees)) { Nouveau-Dossier $d }
@@ -242,8 +331,8 @@ function Prendre-Verrou {
 
 function Confirmer([string]$mot, [string]$question) {
   if ($Oui) {
-    # Réservé aux essais automatiques : l'installation habituelle demande toujours une confirmation à la personne
-    if ($EstRacineParDefaut) { Echec '-Oui est refusé sur l''installation par défaut : lancez la commande sans -Oui et confirmez.' }
+    # Réservé aux essais automatiques : une vraie installation demande toujours une confirmation à la personne
+    if (-not $EstEssai) { Echec '-Oui est refusé ici, il est réservé aux essais du kit : lancez la commande sans -Oui et confirmez.' }
     return
   }
   Write-Host ''
@@ -413,7 +502,9 @@ function Lancer([string]$service, [string]$dossier, [string]$commande) {
   Tourner-Journal $log
   # Start-Process sans redirection : aucun descripteur transmis, donc pas de blocage de la commande appelante.
   # C'est cmd qui écrit le journal ; sa ligne de commande sert aussi à reconnaître nos processus (Est-Lanceur).
-  return Start-Process -FilePath 'cmd.exe' -ArgumentList '/d', '/s', '/c', "`"$commande > `"$log`" 2>&1`"" -WorkingDirectory $dossier -WindowStyle Hidden -PassThru
+  # Tous les chemins sont entre guillemets : seul « % » y garde un sens pour cmd.
+  if ("$commande$log".Contains('%')) { Echec "le chemin $Racine contient « % » : installez dans un autre dossier." }
+  return Sans-Reseau { Start-Process -FilePath 'cmd.exe' -ArgumentList '/d', '/s', '/c', "`"$commande > `"$log`" 2>&1`"" -WorkingDirectory $dossier -WindowStyle Hidden -PassThru }
 }
 
 function Attendre-Service([string]$service, $lanceur, [int]$secondes, [string]$phrase = '') {
@@ -446,6 +537,8 @@ function Deja-Lance([string]$service) {
 
 function Demarrer-Service([string]$service) {
   if (Deja-Lance $service) { return }
+  # L'API va pouvoir changer les données : la sauvegarde faite avant une migration ratée ne suffit plus
+  if ($service -in @('api', 'worker') -and (Test-Path -LiteralPath $FichierEchec)) { Remove-Item -LiteralPath $FichierEchec -Force }
   $node = "`"$Outils\node\node.exe`""
   switch ($service) {
     'postgres' {
@@ -455,7 +548,7 @@ function Demarrer-Service([string]$service) {
       # et PowerShell attendrait indéfiniment (blocage constaté le 22/12/2026). Start-Process sans redirection ne
       # transmet aucun descripteur ; on n'attend que pg_ctl (-w : il rend la main quand la base accepte les connexions).
       $pgctl = Start-Process -FilePath (Chemin-Postgres (Join-Path $Outils 'pgsql\bin\pg_ctl.exe')) -WindowStyle Hidden -PassThru -ArgumentList @(
-        '-D', "`"$(Chemin-Postgres $PgDonnees)`"", '-l', "`"$log`"", '-o', "`"-p $PortPg -c listen_addresses=127.0.0.1`"", '-w', '-t', '120', 'start')
+        '-D', "`"$(Chemin-Postgres $PgDonnees)`"", '-l', "`"$(Chemin-Postgres $log)`"", '-o', "`"-p $PortPg -c listen_addresses=127.0.0.1`"", '-w', '-t', '120', 'start')
       $null = $pgctl.Handle   # sans cette lecture, PowerShell 5.1 peut perdre le code de sortie
       $pgctl.WaitForExit()
       if ($pgctl.ExitCode -ne 0) { Echec "démarrage de PostgreSQL (code $($pgctl.ExitCode)). Voir $log" }
@@ -546,7 +639,9 @@ function Decompresser([string]$archive, [string]$dest) {
   Nouveau-Dossier $dest
   $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
   if (Test-Path -LiteralPath $tar) {
-    Natif { & $tar -xf $archive -C $dest }
+    # Noms sans dossier : tar ne sait pas ouvrir un chemin en lettres arabes
+    Push-Location -LiteralPath $dest
+    try { Natif { & $tar -xf (Join-Path '..' ([IO.Path]::GetFileName($archive))) } } finally { Pop-Location }
     if ($LASTEXITCODE -eq 0) { return }
     Info "tar a échoué (code $LASTEXITCODE)"
     Supprimer-Dossier $dest; Nouveau-Dossier $dest
@@ -600,7 +695,12 @@ function Installer-Outils {
   if (-not (Test-Path -LiteralPath $temoinGis)) {
     $tmp = Join-Path $Telech 'x-postgis-bundle'
     Extraire (Telecharger 'PostGIS') $tmp
+    # Le fichier qui sert de témoin est copié en dernier : une coupure ne fait pas passer PostGIS pour installé
+    $controle = Join-Path $tmp 'share\extension\postgis.control'
+    if (-not (Test-Path -LiteralPath $controle)) { Echec 'postgis.control introuvable dans l''archive PostGIS' }
+    Move-Item -LiteralPath $controle -Destination (Join-Path $tmp 'postgis.control')
     foreach ($sous in @('bin', 'lib', 'share')) { Copier-Dossier (Join-Path $tmp $sous) (Join-Path $Outils "pgsql\$sous") }
+    Copy-Item -LiteralPath (Join-Path $tmp 'postgis.control') -Destination $temoinGis
     Supprimer-Dossier $tmp
     if (-not (Test-Path -LiteralPath $temoinGis)) { Echec "PostGIS n'a pas été copié correctement dans $Outils\pgsql" }
   }
@@ -634,7 +734,8 @@ function Garder-Fins-De-Ligne([string]$chemin, [string]$d) {
   if ($regle -eq 'false') { return }
   $modifies = @(Natif { & git -C $chemin status --porcelain --untracked-files=no })
   Verifier-Code "git status ($d)"
-  if ($modifies.Count) {
+  # Uniquement des fichiers absents : une reprise précédente a été coupée, on la termine
+  if (@($modifies | Where-Object { $_ -notmatch '^ D ' }).Count) {
     Attention "$d contient des modifications locales : fins de ligne laissées en l'état."
     $modifies | Select-Object -First 5 | ForEach-Object { Info "$_" }
     return
@@ -713,7 +814,7 @@ function Installer-Dependances {
   foreach ($d in $DepotsWisal) {
     if (Dependances-A-Jour $d) { Ok "$d (déjà à jour)"; continue }
     Push-Location -LiteralPath (Join-Path $Depots $d)
-    try { Natif { & npm.cmd ci --no-audit --no-fund }; Verifier-Code "npm ci ($d)" } finally { Pop-Location }
+    try { Natif { & node.exe (Join-Path $Outils 'node\node_modules\npm\bin\npm-cli.js') ci --no-audit --no-fund }; Verifier-Code "npm ci ($d)" } finally { Pop-Location }
     Ecrire-Texte (Join-Path $Depots "$d\node_modules\.wisal-verrou") @((Empreinte (Join-Path $Depots "$d\package-lock.json")))
     Ok $d
   }
@@ -741,16 +842,21 @@ function Fermer-Connexions([string]$b) { Psql 'postgres' "SELECT count(pg_termin
 function Supprimer-Base([string]$b) { Psql 'postgres' "DROP DATABASE IF EXISTS $b WITH (FORCE)" | Out-Null }
 function Renommer-Base([string]$de, [string]$vers) { Fermer-Connexions $de; Psql 'postgres' "ALTER DATABASE $de RENAME TO $vers" | Out-Null }
 
+$LigneEnv = '^\s*(?:export\s+)?([\w.-]+)(?:\s*=|:\s)\s*(.*?)\s*$'     # dotenv accepte aussi « CLE: valeur »
 function Lire-Env([string]$f) {
   $h = @{}
   foreach ($l in [IO.File]::ReadAllLines($f)) {
-    if ($l -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$') { $h[$Matches[1]] = $Matches[2].Trim('"', '''') }
+    if ($l -notmatch $LigneEnv) { continue }
+    $cle = $Matches[1]; $valeur = $Matches[2]
+    # Valeur sur plusieurs lignes : dotenv et ce script ne liraient pas la même chose
+    if ($valeur -match '^(["''`])' -and $valeur.IndexOf($Matches[1], 1) -lt 0) { Echec "$f : la valeur de $cle n'est pas fermée par un guillemet." }
+    $h[$cle] = $valeur.Trim('"', '''', '`')
   }
   return $h
 }
 
 function Changer-Env([hashtable]$valeurs) {
-  $garde = @([IO.File]::ReadAllLines($EnvBack) | Where-Object { $c = ($_ -split '=', 2)[0].Trim(); -not $valeurs.ContainsKey($c) })
+  $garde = @([IO.File]::ReadAllLines($EnvBack) | Where-Object { -not ($_ -match $LigneEnv -and $valeurs.ContainsKey($Matches[1])) })
   # Première ligne abîmée par les versions précédentes du kit (accents relus dans le mauvais codage à chaque démarrage)
   $garde = @($garde | ForEach-Object { if ($_ -match '^# G.*wisal-local\.ps1') { '# Généré par wisal-local.ps1 : environnement de développement sur ce PC uniquement' } else { $_ } })
   foreach ($c in ($valeurs.Keys | Sort-Object)) { $garde += "$c=$($valeurs[$c])" }
@@ -772,6 +878,18 @@ function Verifier-Configuration {
   if ("$($e['OPENFGA_API_URL'])" -notmatch "^http://127\.0\.0\.1:$PortFga/?$") { $ecarts += "OPENFGA_API_URL ne désigne pas l'OpenFGA du kit (127.0.0.1:$PortFga)" }
   if ($e['STORAGE_LOCAL_ROOT'] -and $e['STORAGE_LOCAL_ROOT'] -notmatch '^(\./)?storage/?$') { $ecarts += 'STORAGE_LOCAL_ROOT doit rester ./storage (sinon les fichiers ne seraient pas sauvegardés)' }
   if ($ecarts.Count) { Echec "commande refusée, la configuration ne désigne pas l'installation locale :`n  - $($ecarts -join "`n  - ")`nFichier à corriger : $EnvBack" }
+}
+
+# Le site et l'admin doivent appeler l'API de ce PC, pas celle de la recette ou de la production
+function Ecarts-Site {
+  foreach ($d in @('wisal-front', 'wisal-admin')) {
+    foreach ($f in @('.env.local', '.env.development.local')) {
+      $chemin = Join-Path $Depots "$d\$f"
+      if (-not (Test-Path -LiteralPath $chemin)) { continue }
+      $e = Lire-Env $chemin
+      foreach ($v in @('NEXT_PUBLIC_API_URL', 'API_INTERNAL_URL')) { if ($e[$v] -and $e[$v] -notmatch "^http://(localhost|127\.0\.0\.1):$PortApi(/|$)") { "$d\$f : $v ne désigne pas l'API de ce PC (http://localhost:$PortApi)" } }
+    }
+  }
 }
 
 # 2e partie, PostgreSQL lancé : le serveur qui répond est bien celui de NOTRE dossier de données (pas un tunnel).
@@ -797,9 +915,80 @@ function Migrations-En-Attente {
   return @(Migrations-Du-Code | Where-Object { [long]$_.when -gt $derniere })
 }
 
-function Npm-Back([string]$quoi, [string[]]$arguments) {
+# Lance un script de package.json (« tsx scripts/x.ts ») directement avec Node : npm passerait par cmd, qui interprète
+# certains caractères des chemins et des réponses saisies
+function Script-Back([string]$nomScript, [string[]]$arguments = @()) {
+  $ligne = "$((Lire-Json (Join-Path $DepotBack 'package.json')).scripts.$nomScript)"
+  if ($ligne -notmatch '^tsx (\S+)$') { Echec "script « $nomScript » inattendu dans wisal-backend\package.json : $ligne" }
+  $entree = $Matches[1]
+  if (@($arguments | Where-Object { $_.Contains('"') }).Count) { Echec 'les guillemets doubles ne sont pas acceptés.' }
   Push-Location -LiteralPath $DepotBack
-  try { Natif { & npm.cmd run -s $arguments }; Verifier-Code $quoi } finally { Pop-Location }
+  try { Sans-Reseau { & node.exe --import tsx $entree $arguments } } finally { Pop-Location }
+}
+function Npm-Back([string]$quoi, [string]$nomScript, [string[]]$arguments = @()) { Natif { Script-Back $nomScript $arguments }; Verifier-Code $quoi }
+
+# ------------------------------------------------------------------------------------------------ Retour au code d'avant
+function Code-Actuel {
+  $h = [ordered]@{}
+  foreach ($d in $DepotsWisal) { $h[$d] = "$(Natif { & git -C (Join-Path $Depots $d) rev-parse HEAD })".Trim(); Verifier-Code "git rev-parse ($d)" }
+  return $h
+}
+function Noter-Code { Ecrire-Texte $FichierCode @((@{ date = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); code = (Code-Actuel) } | ConvertTo-Json)) }
+function Code-Precedent {
+  # Le dernier code qui a démarré, s'il diffère du code présent ; sinon rien
+  if (-not (Test-Path -LiteralPath $FichierCode)) { return $null }
+  $v = Lire-Json $FichierCode; $a = Code-Actuel
+  if (@($DepotsWisal | Where-Object { $v.code.$_ -and $v.code.$_ -ne $a[$_] }).Count) { return $v }
+  return $null
+}
+function Conseil-Retour {
+  if (Code-Precedent) { return "Pour remettre en marche la version précédente :`n  wisal revenir" }
+  return 'Aucune version précédente n''est connue : prévenez l''équipe avec le message ci-dessus.'
+}
+function Placer-Code($code) {
+  foreach ($d in $DepotsWisal) {
+    $chemin = Join-Path $Depots $d
+    # Des commits faits sur ce PC et jamais envoyés restent accessibles par une branche
+    Natif { & git -C $chemin merge-base --is-ancestor HEAD origin/main 2>&1 | Out-Null }
+    if ($LASTEXITCODE -ne 0) { Natif { & git -C $chemin branch "avant-retour-$(Get-Date -Format 'yyyyMMdd-HHmmss')" }; Verifier-Code "git branch ($d)" }
+    Natif { & git -C $chemin reset --quiet --hard $code.$d }; Verifier-Code "git reset ($d)"
+    Ok "$d ($($code.$d.Substring(0, 7)))"
+  }
+}
+
+function Revenir {
+  $v = Code-Precedent
+  if (-not $v) { Echec 'le code est déjà celui du dernier démarrage réussi : il n''y a rien à annuler.' }
+  foreach ($d in $DepotsWisal) {
+    $chemin = Join-Path $Depots $d
+    if (@(Natif { & git -C $chemin status --porcelain --untracked-files=no }).Count) { Echec "$chemin contient des modifications faites sur ce PC : enregistrez-les ou annulez-les, puis recommencez." }
+    Natif { & git -C $chemin cat-file -e "$($v.code.$d)^{commit}" 2>&1 | Out-Null }; Verifier-Code "recherche du code précédent ($d)"
+  }
+  Refuser-Ports-Pris
+  Arreter-Services @('admin', 'site', 'worker', 'api')
+  Demarrer-Service 'postgres'
+  Verifier-Base-Locale
+  # Si la base a déjà été migrée, l'ancien code demande aussi les anciennes données
+  $journal = "$(Natif { & git -C $DepotBack show "$($v.code.'wisal-backend'):drizzle/meta/_journal.json" })"; Verifier-Code 'lecture des migrations précédentes'
+  $connues = @(($journal | ConvertFrom-Json).entries | ForEach-Object { [long]$_.when })
+  $sauvegarde = $null
+  if (@(Migrations-De-La-Base $BaseDev | Where-Object { $connues -notcontains $_ }).Count) {
+    $sauvegarde = Sauvegardes-Presentes | Where-Object { $_.Name -like '*-avant-migration' } | Where-Object {
+      try { @((Lire-Json (Join-Path $_.FullName 'manifeste.json')).migrations | Where-Object { $connues -notcontains [long]$_ }).Count -eq 0 } catch { $false } } | Select-Object -First 1
+    if (-not $sauvegarde) { Echec 'la base a été migrée et aucune sauvegarde ne correspond au code précédent : rien n''a été modifié. Prévenez l''équipe.' }
+    Confirmer 'REVENIR' "Le code du $($v.date) sera remis, avec les données de la sauvegarde $($sauvegarde.Name). L'état actuel est sauvegardé avant."
+  }
+  $actuel = Code-Actuel
+  Titre 'Code précédent'
+  Placer-Code $v.code
+  try {
+    Installer-Dependances
+    if ($sauvegarde) { Restaurer $sauvegarde.FullName -Confirmee }
+  } catch { Attention 'retour abandonné, le code est remis comme avant cette commande.'; Placer-Code $actuel; throw }
+  Demarrer-Tout
+  Afficher-Adresses
+  Info 'Refaites « wisal mettre-a-jour » quand l''équipe aura corrigé la version.'
+  Write-Host ''; Write-Host 'WISAL_RETOUR_OK' -ForegroundColor Green
 }
 
 function Migrer([switch]$SansSauvegarde) {
@@ -809,29 +998,50 @@ function Migrer([switch]$SansSauvegarde) {
   $attente = @(Migrations-En-Attente)
   if ($attente.Count -eq 0) { Ok 'schéma déjà à jour'; return }
   Info "$($attente.Count) migration(s) à appliquer, jusqu'à $($attente[-1].tag)"
+  $faites = @(Migrations-De-La-Base $BaseDev)
   $sauvegarde = $null
-  if (-not $SansSauvegarde -and @(Migrations-De-La-Base $BaseDev).Count) {
+  if (-not $SansSauvegarde -and $faites.Count) {
     Arreter-Services @('worker', 'api')
-    $sauvegarde = Sauvegarder 'avant-migration' -Automatique
+    # Même migration ratée qu'au démarrage précédent, API jamais relancée depuis : la sauvegarde déjà faite reste la bonne
+    if (Test-Path -LiteralPath $FichierEchec) { $x = Lire-Json $FichierEchec; if ([long]$x.derniere -eq $faites[-1] -and (Test-Path -LiteralPath (Join-Path $Sauvegardes "$($x.sauvegarde)\manifeste.json"))) { $sauvegarde = $x.sauvegarde } }
+    if ($sauvegarde) { Info "sauvegarde déjà faite avant cette migration : $sauvegarde" }
+    else { $sauvegarde = Split-Path (Sauvegarder 'avant-migration' -Automatique) -Leaf }
   }
-  try { Npm-Back 'La migration' @('db:migrate:dev') }
+  try { Npm-Back 'La migration' 'db:migrate:dev' }
   catch {
-    if ($sauvegarde) { Echec "$($_.Exception.Message)`nL'API n'a pas été relancée. Pour revenir à l'état d'avant :`n  wisal restore -Fichier $(Split-Path $sauvegarde -Leaf)" }
-    throw
+    $message = $_.Exception.Message
+    if (-not $sauvegarde) { throw }
+    # drizzle annule toute la migration en cas d'erreur : on le vérifie avant de l'écrire
+    if (@(Migrations-De-La-Base $BaseDev).Count -eq $faites.Count) {
+      Ecrire-Texte $FichierEchec @((@{ sauvegarde = $sauvegarde; derniere = $faites[-1] } | ConvertTo-Json))
+      $message += "`nVos données sont intactes : la migration a été annulée en entier. L'API n'a pas été relancée."
+    }
+    Echec "$message`nSauvegarde faite avant : $sauvegarde`n$(Conseil-Retour)"
   }
+  if (Test-Path -LiteralPath $FichierEchec) { Remove-Item -LiteralPath $FichierEchec -Force }
   Ok 'schéma à jour'
+  if ($sauvegarde) { Purger-Sauvegardes }
+}
+
+function Magasin-De-Droits-Present([string]$id) {
+  if ((Valeur $BaseFga "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'store'") -eq '0') { return $false }
+  return (Valeur $BaseFga "SELECT count(*) FROM store WHERE id = '$($id -replace '\W')'") -ne '0'
 }
 
 function Configurer-Droits {
   # Premier lancement : crée le magasin de droits ; ensuite : met le modèle à jour dans le même magasin, s'il a changé
   $e = Lire-Env $EnvBack
+  if ($e['OPENFGA_STORE_ID'] -and -not (Magasin-De-Droits-Present $e['OPENFGA_STORE_ID'])) {
+    # Base des droits perdue. Avec des comptes en base, un magasin neuf leur ferait perdre leurs droits sans le dire.
+    if ((Valeur $BaseDev 'SELECT count(*) FROM users') -ne '0') { Echec 'la base des droits (openfga) est vide alors que des comptes existent. Restaurez une sauvegarde : « wisal restore ».' }
+    $e['OPENFGA_STORE_ID'] = ''
+  }
   $modele = Empreinte (Join-Path $DepotBack 'authz\model.json')
   $attendu = "$($e['OPENFGA_STORE_ID']) $($e['OPENFGA_MODEL_ID']) $modele"
   if ($e['OPENFGA_STORE_ID'] -and (Test-Path -LiteralPath $TemoinDroits) -and [IO.File]::ReadAllText($TemoinDroits).Trim() -eq $attendu) { Ok 'droits OpenFGA à jour'; return }
-  $arguments = @('authz:bootstrap')
-  if ($e['OPENFGA_STORE_ID']) { $arguments += @('--', '--store', $e['OPENFGA_STORE_ID']) }
-  Push-Location -LiteralPath $DepotBack
-  try { $sortie = (Muet 'Initialisation des droits OpenFGA' { & npm.cmd run -s $arguments 2>&1 }) -join "`n" } finally { Pop-Location }
+  $arguments = @()
+  if ($e['OPENFGA_STORE_ID']) { $arguments = @('--store', $e['OPENFGA_STORE_ID']) }
+  $sortie = (Muet 'Initialisation des droits OpenFGA' { Script-Back 'authz:bootstrap' $arguments 2>&1 }) -join "`n"
   $sid = [regex]::Match($sortie, 'OPENFGA_STORE_ID=([A-Z0-9]+)').Groups[1].Value
   $mid = [regex]::Match($sortie, 'OPENFGA_MODEL_ID=([A-Z0-9]+)').Groups[1].Value
   if (-not $sid -or -not $mid) { Echec "initialisation des droits OpenFGA : réponse inattendue`n$sortie" }
@@ -852,7 +1062,7 @@ function Attendre-Outbox([int]$secondes = 300) {
 
 function Remplir-Exemples {
   Titre 'Données d''exemple'
-  foreach ($s in @('seed:legal', 'seed:media', 'seed:demo')) { Info "npm run $s"; Npm-Back $s @($s) }
+  foreach ($s in @('seed:legal', 'seed:media', 'seed:demo')) { Info $s; Npm-Back $s $s }
   Attendre-Outbox
   Ecrire-Texte $Temoin @((Get-Date -Format o))
   Ok "textes légaux, articles et comptes d'exemple chargés (identifiants : $ComptesDemo)"
@@ -870,9 +1080,9 @@ function Preparer-Socle {
 
 # ------------------------------------------------------------------------------------------------ Sauvegarde
 function Limiter-A-Moi([string]$d) {
-  # Une sauvegarde contient des données personnelles et des clés : lisible par vous seul
+  # Clés, données personnelles, codes : lisible par vous seul. Ce que le dossier contient ou contiendra en hérite.
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  Muet 'Protection du dossier de sauvegarde' { & icacls.exe "$d" /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /Q 2>&1 } | Out-Null
+  Muet "Protection de $d" { & icacls.exe "$d" /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /Q 2>&1 } | Out-Null
 }
 
 function Compter([string]$b, [string]$bFga) {
@@ -889,27 +1099,66 @@ function Lister-Fichiers([string]$d) {
   return @([IO.Directory]::GetFiles($d, '*', [IO.SearchOption]::AllDirectories) | Sort-Object | ForEach-Object { $_.Substring($d.Length + 1) })
 }
 
+function Verifier-Place([long]$octets, [string]$quoi) {
+  $libre = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Racine))).AvailableFreeSpace
+  if ($libre -lt $octets + 500MB) { Echec "espace disque insuffisant pour $quoi ($([math]::Round($libre / 1GB, 1)) Go libres)." }
+}
+
+# 'normale' ; 'vide' (aucune table) ; 'abimee' (des tables, mais pas toutes celles que le kit sait compter et sauvegarder)
+function Etat-Donnees {
+  if (-not (Base-Existe $BaseDev)) { return 'vide' }
+  $tables = @(Psql $BaseDev "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'spatial_ref_sys'" | Where-Object { $_ })
+  if ($tables.Count -eq 0) { return 'vide' }
+  if (@('users', 'leads', 'listings', 'documents', 'cms_pages', 'outbox' | Where-Object { $tables -notcontains $_ }).Count -or @(Migrations-De-La-Base $BaseDev).Count -eq 0) { return 'abimee' }
+  if (-not (Base-Existe $BaseFga) -or (Valeur $BaseFga "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'tuple'") -eq '0') { return 'abimee' }
+  return 'normale'
+}
+
+# Sauvegarde obligatoire avant de remplacer les données. Une base vide ou abîmée ne doit pas empêcher de la réparer : ce
+# qui existe encore est alors copié tel quel, dans un dossier « -brute » que le kit ne sait pas restaurer et ne supprime jamais.
+function Sauvegarder-Avant([string]$motif) {
+  $etat = Etat-Donnees
+  if ($etat -eq 'normale') { return (Sauvegarder $motif -Automatique) }
+  Titre "Copie de l'existant ($motif)"
+  Arreter-Services @('worker', 'api')
+  $fichiers = @(Lister-Fichiers $Stockage)
+  if ($etat -eq 'vide' -and $fichiers.Count -eq 0) { Info 'la base est vide et il n''y a aucun fichier : rien à copier.'; return $null }
+  $octets = [long]0; foreach ($f in $fichiers) { $octets += (Get-Item -LiteralPath (Join-Path $Stockage $f)).Length }
+  $bases = @($BaseDev, $BaseFga | Where-Object { Base-Existe $_ })
+  foreach ($b in $bases) { $octets += [long](Valeur 'postgres' "SELECT pg_database_size('$b')") }
+  Verifier-Place $octets 'cette copie'
+  $d = Join-Path $Sauvegardes ("{0}-{1}-brute" -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'), $motif)
+  Nouveau-Dossier $d; Limiter-A-Moi $d
+  foreach ($b in $bases) { try { Extraire-Base $b "$d\$b.dump" } catch { Attention "base $b illisible, non copiée : $($_.Exception.Message)" } }
+  Copier-Dossier $Stockage "$d\storage"
+  Copy-Item -LiteralPath $EnvBack -Destination "$d\env.txt"
+  Info "la base est $(if ($etat -eq 'vide') { 'vide' } else { 'incomplète' }) : ce qui existe est copié tel quel dans $d"
+  return $null
+}
+function Extraire-Base([string]$b, [string]$vers) {
+  Muet "Sauvegarde de la base $b" { & pg_dump.exe -w -h 127.0.0.1 -p $PortPg -U postgres -Fc -f (Chemin-Postgres $vers) $b 2>&1 } | Out-Null
+}
+
 # Écrit une sauvegarde complète et rend son dossier. Les services arrêtés le temps de la copie sont toujours relancés
 # par l'appelant (Retablir-Services).
-function Sauvegarder([string]$motif, [switch]$Automatique, [string]$Proteger = '') {
+function Sauvegarder([string]$motif, [switch]$Automatique) {
   Titre "Sauvegarde ($motif)"
   Verifier-Base-Locale
-  if (@(Migrations-De-La-Base $BaseDev).Count -eq 0) { Echec 'la base est vide : rien à sauvegarder.' }
-  if (-not (Base-Existe $BaseFga)) { Echec 'la base des droits (openfga) est absente : sauvegarde impossible.' }
+  switch (Etat-Donnees) {
+    'vide' { Echec 'la base est vide : rien à sauvegarder.' }
+    'abimee' { Echec 'la base est incomplète, elle ne donnerait pas une sauvegarde utilisable. Restaurez une sauvegarde précédente : « wisal restore ».' }
+  }
   Arreter-Services @('worker', 'api')     # la base, les droits et les fichiers doivent dater du même instant
 
   $octets = [long](Valeur 'postgres' "SELECT pg_database_size('$BaseDev') + pg_database_size('$BaseFga')")
   foreach ($f in Lister-Fichiers $Stockage) { $octets += (Get-Item -LiteralPath (Join-Path $Stockage $f)).Length }
-  $libre = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Racine))).AvailableFreeSpace
-  if ($libre -lt $octets + 500MB) { Echec "espace disque insuffisant pour la sauvegarde ($([math]::Round($libre / 1GB, 1)) Go libres)." }
+  Verifier-Place $octets 'la sauvegarde'
 
   $final = Join-Path $Sauvegardes ("{0}-{1}" -f (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'), $motif)
   $d = "$final.partiel"
   Nouveau-Dossier $d
   Limiter-A-Moi $d
-  foreach ($b in @($BaseDev, $BaseFga)) {
-    Muet "Sauvegarde de la base $b" { & pg_dump.exe -w -h 127.0.0.1 -p $PortPg -U postgres -Fc -f "$d\$b.dump" $b 2>&1 } | Out-Null
-  }
+  foreach ($b in @($BaseDev, $BaseFga)) { Extraire-Base $b "$d\$b.dump" }
   Copier-Dossier $Stockage "$d\storage"
   $e = Lire-Env $EnvBack
   Ecrire-Texte "$d\cles.env" @(@('TOKEN_PEPPER', 'JWT_SECRET', 'OPENFGA_STORE_ID', 'OPENFGA_MODEL_ID') | ForEach-Object { "$_=$($e[$_])" })
@@ -927,7 +1176,7 @@ function Sauvegarder([string]$motif, [switch]$Automatique, [string]$Proteger = '
     format = 1; date = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); motif = $motif; automatique = [bool]$Automatique; code = $codes
     migrations = @(Migrations-De-La-Base $BaseDev)
     versions = [ordered]@{ postgresql = (Valeur $BaseDev 'SHOW server_version'); postgis = (Valeur $BaseDev "SELECT extversion FROM pg_extension WHERE extname = 'postgis'"); openfga = (Version-Outil 'OpenFGA') }
-    nombres = $nombres; pieces = $pieces
+    octets = $octets; nombres = $nombres; pieces = $pieces
   }
   Ecrire-Texte "$d\manifeste.json" @(($manifeste | ConvertTo-Json -Depth 6))
   Controler-Sauvegarde $d -EnCours | Out-Null
@@ -935,7 +1184,6 @@ function Sauvegarder([string]$motif, [switch]$Automatique, [string]$Proteger = '
   Ok "sauvegarde : $final"
   Info (Phrase-Comptes $nombres)
   Info 'Elle contient des données personnelles et des clés : ne la partagez pas et ne l''envoyez pas par e-mail.'
-  Purger-Sauvegardes $Proteger $final
   return $final
 }
 
@@ -944,11 +1192,12 @@ function Sauvegardes-Presentes {
   return @(Get-ChildItem -LiteralPath $Sauvegardes -Directory | Where-Object { $_.Name -notlike '*.partiel' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'manifeste.json')) } | Sort-Object Name -Descending)
 }
 
-function Purger-Sauvegardes([string]$proteger, [string]$nouvelle) {
-  # Les 10 dernières automatiques sont gardées ; une sauvegarde demandée par la personne n'est jamais supprimée
-  $auto = @(Sauvegardes-Presentes | Where-Object { try { (Lire-Json (Join-Path $_.FullName 'manifeste.json')).automatique } catch { $false } })
-  foreach ($vieille in @($auto | Select-Object -Skip 10)) {
-    if ($vieille.FullName -eq $proteger -or $vieille.FullName -eq $nouvelle) { continue }
+# Appelée après une migration réussie seulement. Les 10 dernières sauvegardes « avant-migration » sont gardées. Celles faites
+# avant une restauration ou une remise à zéro, comme celles demandées par la personne, ne sont jamais supprimées : ce sont
+# parfois les seules copies de données effacées.
+function Purger-Sauvegardes {
+  $ordinaires = @(Sauvegardes-Presentes | Where-Object { try { $m = Lire-Json (Join-Path $_.FullName 'manifeste.json'); $m.automatique -and $m.motif -eq 'avant-migration' } catch { $false } })
+  foreach ($vieille in @($ordinaires | Select-Object -Skip 10)) {
     Supprimer-Dossier $vieille.FullName
     Info "ancienne sauvegarde automatique supprimée : $($vieille.Name)"
   }
@@ -976,7 +1225,7 @@ function Controler-Sauvegarde([string]$d, [switch]$EnCours) {
     $contenu = Join-Path $d "storage\$rel"
     if (-not (Test-Path -LiteralPath $contenu) -or (Empreinte $contenu) -ne $sha) { Echec "sauvegarde refusée, fichier de contenu absent ou modifié : $rel" }
   }
-  foreach ($b in @($BaseDev, $BaseFga)) { Muet "Lecture de la sauvegarde $b.dump" { & pg_restore.exe --list "$d\$b.dump" 2>&1 } | Out-Null }
+  foreach ($b in @($BaseDev, $BaseFga)) { Muet "Lecture de la sauvegarde $b.dump" { & pg_restore.exe --list (Chemin-Postgres "$d\$b.dump") 2>&1 } | Out-Null }
   return $m
 }
 
@@ -1003,7 +1252,8 @@ $FichiersSuivis = @{ 'env' = $EnvBack; 'comptes-demo.txt' = $ComptesDemo; 'exemp
 
 function Basculer([hashtable]$cles, [string]$motif, [string]$nouveauxComptes = '') {
   Arreter-Services @('site', 'worker', 'api', 'openfga')
-  foreach ($b in @($BaseDev, $BaseFga)) { Supprimer-Base "${b}_avant" }
+  foreach ($b in @($BaseDev, $BaseFga)) { Creer-Base $b; Supprimer-Base "${b}_avant" }     # une base perdue est recréée vide
+  if (Test-Path -LiteralPath $FichierEchec) { Remove-Item -LiteralPath $FichierEchec -Force }
   Supprimer-Dossier $DossierAvant
   Nouveau-Dossier $DossierAvant
   Nouveau-Dossier $Stockage
@@ -1059,7 +1309,9 @@ function Finir-Bascule([string[]]$avant, [scriptblock]$controle) {
     Mauvais $_.Exception.Message
     Annuler-Bascule
     Retablir-Services $avant
-    Echec 'l''opération a échoué : l''état d''avant a été remis, aucune donnée n''est perdue.'
+    $message = 'l''opération a échoué : l''état d''avant a été remis, aucune donnée n''est perdue.'
+    if (Code-Precedent) { $message += "`n$(Conseil-Retour)`nPuis recommencez." }
+    Echec $message
   }
   Remove-Item -LiteralPath $FichierBascule -Force
 }
@@ -1110,13 +1362,16 @@ function Controler-Contenu([string]$dossierReference) {
   }
 }
 
-function Restaurer([string]$f) {
+function Restaurer([string]$f, [switch]$Confirmee) {
   $d = Trouver-Sauvegarde $f
   Titre 'Contrôle de la sauvegarde'
   $m = Controler-Sauvegarde $d
   Ok 'empreintes conformes'
   $connues = @(Migrations-Du-Code | ForEach-Object { [long]$_.when })
   if (@($m.migrations | Where-Object { $connues -notcontains [long]$_ }).Count) { Echec 'cette sauvegarde vient d''une version plus récente du code. Lancez d''abord « wisal mettre-a-jour ».' }
+
+  $majeure = [int]("$($m.versions.postgresql)" -split '\.')[0]
+  if ($majeure -gt [int]($Archives['PostgreSQL'].Version -split '\.')[0]) { Echec "cette sauvegarde vient de PostgreSQL $majeure, plus récent que celui du kit." }
 
   Verifier-Configuration
   Refuser-Ports-Pris
@@ -1126,17 +1381,21 @@ function Restaurer([string]$f) {
     Verifier-Base-Locale
     Info "Sauvegarde du $($m.date) ($($m.motif))"
     Info "  contient      : $(Phrase-Comptes $m.nombres)"
-    $n = Compter $BaseDev $BaseFga; $n['fichiers'] = @(Lister-Fichiers $Stockage).Count
-    Info "  sera remplacé : $(Phrase-Comptes $n)"
-    Confirmer 'RESTAURER' 'Les données actuelles seront remplacées (elles sont sauvegardées avant).'
-    Sauvegarder 'avant-restauration' -Automatique -Proteger $d | Out-Null
+    $etat = Etat-Donnees
+    if ($etat -eq 'normale') { $n = Compter $BaseDev $BaseFga; $n['fichiers'] = @(Lister-Fichiers $Stockage).Count; Info "  sera remplacé : $(Phrase-Comptes $n)" }
+    else { Info "  sera remplacé : une base $(if ($etat -eq 'vide') { 'vide' } else { 'incomplète' }), $(@(Lister-Fichiers $Stockage).Count) fichier(s)" }
+    if (-not $Confirmee) { Confirmer 'RESTAURER' 'Les données actuelles seront remplacées (elles sont sauvegardées avant).' }
+    Sauvegarder-Avant 'avant-restauration' | Out-Null
+    $besoin = [long]$m.octets
+    if (-not $besoin) { $besoin = 5 * [long](@($m.pieces | ForEach-Object { $_.octets }) | Measure-Object -Sum).Sum }     # sauvegarde d'avant cette mention
+    Verifier-Place $besoin 'la restauration'
 
     Titre 'Préparation de la restauration'
     Supprimer-Dossier $DossierPrepa
     foreach ($b in @($BaseDev, $BaseFga)) {
       Supprimer-Base "${b}_restauration"
       Creer-Base "${b}_restauration"
-      Muet "Restauration de la base $b" { & pg_restore.exe -w -h 127.0.0.1 -p $PortPg -U postgres -d "${b}_restauration" --no-owner --exit-on-error "$d\$b.dump" 2>&1 } | Out-Null
+      Muet "Restauration de la base $b" { & pg_restore.exe -w -h 127.0.0.1 -p $PortPg -U postgres -d "${b}_restauration" --no-owner --exit-on-error (Chemin-Postgres "$d\$b.dump") 2>&1 } | Out-Null
     }
     Copier-Dossier "$d\storage" (Join-Path $DossierPrepa 'storage')
     $relu = Compter "${BaseDev}_restauration" "${BaseFga}_restauration"
@@ -1166,7 +1425,8 @@ function Reinitialiser {
   $sauvegarde = $null
   try {
     Preparer-Socle
-    $sauvegarde = Sauvegarder 'avant-reinitialisation' -Automatique
+    if (-not $Complet -and (Etat-Donnees) -eq 'abimee') { Echec 'la base est incomplète : vos contenus ne peuvent pas être gardés à part. Restaurez une sauvegarde (« wisal restore »), ou effacez tout avec « wisal reset-demo -Complet ».' }
+    $sauvegarde = Sauvegarder-Avant 'avant-reinitialisation'
     if ($Complet) {
       Supprimer-Dossier $DossierPrepa
       Nouveau-Dossier (Join-Path $DossierPrepa 'storage')
@@ -1181,7 +1441,7 @@ function Reinitialiser {
       Configurer-Droits
       Demarrer-Service 'worker'
       Titre 'Suppression des données d''exemple'
-      Npm-Back 'La suppression des exemples' @('seed:demo', '--', '--supprimer')
+      Npm-Back 'La suppression des exemples' 'seed:demo' @('--supprimer')
       Remplir-Exemples
     }
   } catch {
@@ -1300,7 +1560,10 @@ function Diagnostiquer {
   $memoire = [math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize / 1MB)
   if ($memoire -ge 8) { Ok "$memoire Go de mémoire" } else { Attention "$memoire Go de mémoire : 8 au minimum, sinon le site sera très lent"; $alertes++ }
   if ($Racine.Length -gt 80) { Attention 'chemin long : préférez un dossier plus proche de la racine du disque'; $alertes++ }
-  try { Chemin-Postgres $Racine | Out-Null } catch { Mauvais $_.Exception.Message; $erreurs++ }
+  $defauts = @(Defauts-Racine)
+  foreach ($x in $defauts) { Mauvais $x; $erreurs++ }
+  if ($defauts.Count) { Info 'dossier conseillé : wisal install -Racine C:\wisal' }
+  if ((Test-Path -LiteralPath $Racine) -and (Racine-Ouverte)) { Mauvais "$Racine est lisible par d'autres comptes de ce PC : « wisal stop » puis « wisal start » en limitent l'accès"; $erreurs++ }
 
   Titre 'Outils'
   foreach ($o in @('Node.js', 'Git', 'PostgreSQL', 'PostGIS', 'Redis', 'OpenFGA')) {
@@ -1325,8 +1588,9 @@ function Diagnostiquer {
   }
   $configuree = $false
   try { Verifier-Configuration; $configuree = $true; Ok '.env : ne désigne que cette installation' } catch { Mauvais $_.Exception.Message; $erreurs++ }
+  foreach ($x in @(Ecarts-Site)) { Mauvais $x; $erreurs++ }
   if (Test-Path -LiteralPath $EnvBack) {
-    $e = Lire-Env $EnvBack
+    try { $e = Lire-Env $EnvBack } catch { $e = @{} }      # déjà signalé ci-dessus
     foreach ($v in @('JWT_SECRET', 'TOKEN_PEPPER', 'WEB_URL', 'ADMIN_URL', 'OPENFGA_STORE_ID', 'OPENFGA_MODEL_ID')) { if (-not $e[$v]) { Attention ".env : $v absent ou vide"; $alertes++ } }
   }
 
@@ -1353,8 +1617,8 @@ function Diagnostiquer {
       if ($n) { Attention "$n migration(s) en attente : wisal migrate"; $alertes++ } else { Ok 'schéma à jour' }
     } catch { Mauvais $_.Exception.Message; $erreurs++ }
   } else { Info 'base arrêtée : schéma non contrôlé' }
-  $derniere = @(Sauvegardes-Presentes) | Select-Object -First 1
-  if ($derniere) { Ok "dernière sauvegarde : $($derniere.Name)" } else { Attention 'aucune sauvegarde : wisal backup'; $alertes++ }
+  $toutes = @(Sauvegardes-Presentes); $derniere = $toutes | Select-Object -First 1
+  if ($derniere) { Ok "dernière sauvegarde : $($derniere.Name) ($($toutes.Count) au total dans $Sauvegardes)" } else { Attention 'aucune sauvegarde : wisal backup'; $alertes++ }
   if (Test-Path -LiteralPath $Sauvegardes) { foreach ($p in Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '*.partiel') { Attention "sauvegarde inachevée, à supprimer : $($p.FullName)"; $alertes++ } }
   if (Test-Path -LiteralPath $AncienneListe) { Info 'processus.txt : ancien fichier, retiré au prochain « wisal stop »' }
 
@@ -1383,6 +1647,7 @@ function Tester-Kit-Lance {
     $ouvertes = @((Etat-Service $s).Adresses | Where-Object { $_ -and $_ -notin @('127.0.0.1', '::1') })
     if ($ouvertes.Count) { Mauvais "$($Titres[$s]) écoute aussi sur $($ouvertes -join ', ')"; $script:CodeSortie = 1 }
   }
+  foreach ($x in @(Ecarts-Site)) { Mauvais $x; $script:CodeSortie = 1 }
   if (-not $script:CodeSortie) { Ok 'tous les services n''écoutent que sur ce PC'; Write-Host ''; Write-Host 'WISAL_TEST_OK' -ForegroundColor Green }
 }
 
@@ -1407,7 +1672,7 @@ function Tester-Backend {
         Titre "Tests de l'API, partie $i sur $tranches"
         $arguments = @('node_modules\vitest\vitest.mjs', 'run', '--testTimeout=180000', '--hookTimeout=180000')
         if ($Filtre) { $arguments += $Filtre } else { $arguments += "--shard=$i/$tranches" }
-        Natif { & node.exe $arguments }
+        Natif { Sans-Reseau { & node.exe $arguments } }
         if ($LASTEXITCODE -ne 0) { $script:CodeSortie = 1 }
       }
     } finally { Pop-Location }
@@ -1421,7 +1686,7 @@ function Creer-Admin {
   $nomFamille = Read-Host 'Nom'
   $tel = Read-Host 'Téléphone marocain (ex. 0612345678)'
   # Le mot de passe est demandé par le script lui-même, dans cette fenêtre (jamais en argument)
-  Npm-Back 'Création du compte' @('admin:create', '--', '--email', $email, '--first', $prenom, '--last', $nomFamille, '--phone', $tel)
+  Npm-Back 'Création du compte' 'admin:create' @('--email', $email, '--first', $prenom, '--last', $nomFamille, '--phone', $tel)
   Attendre-Outbox
   Ok "compte créé : connectez-vous sur http://localhost:$PortAdmin"
 }
@@ -1431,7 +1696,9 @@ function Demarrer-Tout {
   Migrer
   Configurer-Droits
   Titre 'API, worker, site et admin'
-  Demarrer-Services @('api', 'worker', 'site', 'admin')
+  try { Demarrer-Services @('api', 'worker', 'site', 'admin') }
+  catch { if (Code-Precedent) { Echec "$($_.Exception.Message)`n$(Conseil-Retour)" }; throw }
+  Noter-Code
 }
 
 # ------------------------------------------------------------------------------------------------ Actions
@@ -1443,11 +1710,12 @@ try { $AncienCodage = [Console]::OutputEncoding; [Console]::OutputEncoding = New
 try {
   Nettoyer-Environnement
   Ajouter-Chemins
-  if ($Oui -and $EstRacineParDefaut) { Echec '-Oui est refusé sur l''installation par défaut.' }
+  if ($Oui -and -not $EstEssai) { Echec '-Oui est refusé ici, il est réservé aux essais du kit.' }
 
   switch ($Commande) {
     'installer' {
       if (-not [Environment]::Is64BitOperatingSystem) { Echec 'Windows 64 bits requis' }
+      Verifier-Racine
       Prendre-Verrou
       Reprendre-Bascule
       Refuser-Ports-Pris
@@ -1486,11 +1754,13 @@ try {
       Prendre-Verrou
       Reprendre-Bascule
       Arreter-Tout
+      if (-not (Test-Path -LiteralPath $FichierCode)) { Noter-Code }     # pour « wisal revenir »
       Cloner-Depots
       Installer-Dependances
       Write-Host ''
       Write-Host 'Code à jour. Lancez « wisal start » : si le schéma change, une sauvegarde est faite avant.' -ForegroundColor Cyan
     }
+    'revenir' { Verifier-Configuration; Prendre-Verrou; Reprendre-Bascule; Revenir }
     'diagnostic' { Diagnostiquer }
     'journaux' { Afficher-Journaux }
     'migrer' {

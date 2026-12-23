@@ -8,6 +8,9 @@ Tout s'installe dans votre dossier personnel `C:\Users\<vous>\wisal-local`. Le k
 - Une connexion internet pour la première installation.
 - Un compte GitHub n'est demandé que si les dépôts `bicher20/wisal-*` ne sont pas publics.
 
+### Choisir un autre dossier
+Ajoutez `-Racine C:\wisal` à chaque commande. Le kit réserve alors ce dossier à votre compte Windows. Le chemin peut contenir des espaces, des accents, de l'arabe, des parenthèses et des apostrophes, sur un disque NTFS. Les autres signes (`, ; = & ^ % !`…) sont refusés, comme un dossier qui contient déjà autre chose. Si le nom de votre compte Windows pose problème, l'installation le dit avant tout téléchargement et conseille `C:\wisal`.
+
 ## Utilisation par double-clic
 **Décompressez d'abord le ZIP** (clic droit → « Extraire tout… ») : les raccourcis ne marchent pas ouverts directement depuis le ZIP. Puis :
 
@@ -39,6 +42,7 @@ Ouvrez PowerShell dans ce dossier et tapez `.\wisal` suivi d'une commande (dans 
 | `.\wisal test` | `tester` | contrôle le kit lancé, pages du site et de l'admin comprises |
 | `.\wisal admin` | `admin` | crée votre compte super admin |
 | `.\wisal mettre-a-jour` | `mettre-a-jour` | récupère la dernière version du code |
+| `.\wisal rollback` | `revenir` | après une mise à jour ratée : remet le code qui marchait, et les données d'avant si la base a changé |
 
 L'ancienne forme fonctionne toujours : `powershell -ExecutionPolicy Bypass -File .\wisal-local.ps1 demarrer`.
 
@@ -56,7 +60,8 @@ Tous les services n'écoutent que sur `127.0.0.1` : un autre appareil du réseau
 - Une sauvegarde contient des données personnelles et des clés. Seul votre compte Windows peut la lire : ne l'envoyez pas par e-mail.
 - `.\wisal restore -Fichier <nom>` contrôle la sauvegarde, demande de taper `RESTAURER`, sauvegarde l'état actuel, puis remplace les données. En cas d'échec ou de coupure, l'état d'avant est remis ; après une coupure, lancez `.\wisal start`.
 - `.\wisal reset-demo` demande de taper `REINITIALISER` et fait aussi une sauvegarde avant. Les mots de passe des comptes d'exemple changent.
-- Les 10 dernières sauvegardes automatiques sont gardées. Celles que vous demandez ne sont jamais supprimées.
+- Les 10 dernières sauvegardes « avant-migration » sont gardées. Celles faites avant une restauration ou une remise à zéro, et celles que vous demandez, ne sont jamais supprimées : retirez vous-même les plus vieilles si la place manque.
+- Base vide ou abîmée : `restore` et `reset-demo -Complet` fonctionnent quand même. Ce qui existe encore est d'abord copié dans un dossier « -brute », que le kit ne sait pas restaurer.
 - `migrate`, `seed`, `restore` et `reset-demo` refusent de travailler si le fichier `.env` désigne une autre base que celle du kit.
 
 ## Ce qui est installé
@@ -66,6 +71,7 @@ Les ports sont choisis pour ne pas gêner un autre PostgreSQL ou Redis déjà in
 
 ## En cas de problème
 - **Commencez par `.\wisal doctor`** : chaque ligne en erreur dit quoi faire.
+- **Une mise à jour ne démarre pas :** tapez la commande affichée, `.\wisal revenir`. Refaites la mise à jour quand l'équipe l'aura corrigée.
 - **« Port déjà utilisé par un autre programme » :** le message donne son nom et son numéro. Fermez ce programme, puis relancez `.\wisal start`.
 - **Journaux :** `wisal-local\journaux\`. Le journal de la session précédente est gardé avec la fin `.1`.
 - **Refaire les données :** `.\wisal reset-demo -Complet`.
