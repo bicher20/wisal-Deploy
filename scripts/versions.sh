@@ -11,7 +11,8 @@
 # Usage (depuis le dossier wisal-deploy, sur le poste de Marouane ; nécessite git et la commande gh connectée) :
 #   bash scripts/versions.sh etat      [--recette]                      compare le fichier et les branches sur GitHub
 #   bash scripts/versions.sh proposer  [--recette] [backend=REF] [front=REF] [admin=REF]
-#                                       écrit le fichier (REF par défaut : main ; étiquette, branche ou SHA acceptés)
+#                                       écrit le fichier : les 3 applications sur main, ou seulement celles qui sont nommées
+#                                       (étiquette, branche ou SHA acceptés ; les autres ne changent pas)
 #   bash scripts/versions.sh proposer  --depuis-recette                  production = exactement ce qui a été testé en recette
 #   bash scripts/versions.sh pr        [--recette]                      envoie le fichier modifié dans une branche et ouvre la PR
 #                                       (vos autres fichiers et votre branche ne sont pas touchés)
@@ -37,7 +38,7 @@ APPLIS=(backend front admin)
 CONTROLES_REQUIS="qualite secrets dependances"
 CONTEXTE_CI_LOCALE="ci-locale"
 
-aide() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+aide() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
 erreur() { printf '✘ %s\n' "$*" >&2; }
 
 ACTION="${1:-}"; [[ $# -gt 0 ]] && shift
@@ -75,6 +76,23 @@ sha_valide() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 # on ne le renvoie jamais à l'appelant (sinon une branche absente passait pour un SHA « {"message":… »).
 api() { local sortie; sortie="$(gh api "$@" 2>/dev/null)" || return 1; [[ -z "$sortie" ]] || printf '%s\n' "$sortie"; }
 
+# Les 3 versions d'un état du fichier (commit), sur une ligne ; vide si l'état est illisible ou incomplet
+trois() {
+  local a v ligne="" contenu; contenu="$(git -C "$RACINE" show "$1:$FICHIER_NOM" 2>/dev/null | tr -d '\r')"
+  for a in "${APPLIS[@]}"; do v="$(sed -n "s/^$(variable "$a")=//p" <<<"$contenu" | head -n 1)"; sha_valide "$v" || return 0; ligne="$ligne$v "; done
+  echo "$ligne"
+}
+# Refuse un dossier dont le fichier de versions est antérieur à celui de main : la PR ramènerait en arrière, sans que
+# personne ne l'ait demandé, les versions publiées entre-temps.
+exiger_a_jour() {
+  local base; base="$(git -C "$RACINE" merge-base HEAD origin/main 2>/dev/null)" || { erreur "ce dossier n'a pas d'historique commun avec main de wisal-deploy"; exit 1; }
+  git -C "$RACINE" diff --quiet "$base" origin/main -- "$FICHIER_NOM" && return 0
+  erreur "ce dossier est en retard : $FICHIER_NOM a changé sur main depuis votre dernier « git pull »"
+  if git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM"; then erreur "faire : git pull, puis recommencer"
+  else erreur "faire : git checkout -- $FICHIER_NOM && git pull, puis refaire votre modification (proposer ou retour)"; fi
+  exit 1
+}
+
 verifier_gh() {
   command -v gh >/dev/null 2>&1 || { erreur "la commande gh (GitHub CLI) est requise : https://cli.github.com puis « gh auth login »"; exit 1; }
 }
@@ -108,7 +126,7 @@ cmd_etat() {
 }
 
 cmd_proposer() {
-  verifier_gh; verifier_fichier
+  verifier_gh; verifier_fichier; actualiser_main; exiger_a_jour
   local a ref sha ancien change=0
   # bash 3.2 (macOS) : pas de tableau associatif, une variable ref_<appli> par application
   # shellcheck disable=SC2034  # lues par indirection (${!nom})
@@ -117,12 +135,15 @@ cmd_proposer() {
     [[ $ENV_NOM == production ]] || { erreur "--depuis-recette s'utilise pour la production"; exit 2; }
     for a in "${APPLIS[@]}"; do printf -v "ref_$a" '%s' "$(sed -n "s/^$(variable "$a")=//p" "$RACINE/versions-recette.env")"; done
   fi
+  # Une application nommée : les autres gardent leur version (une correction du site n'embarque pas une API non essayée)
+  if [[ ${#ARGS[@]} -gt 0 && $DEPUIS_RECETTE == 0 ]]; then for a in "${APPLIS[@]}"; do printf -v "ref_$a" '%s' ""; done; fi
   for arg in ${ARGS[@]+"${ARGS[@]}"}; do
     [[ "$arg" =~ ^(backend|front|admin)=(.+)$ ]] || { erreur "argument attendu : backend=REF, front=REF ou admin=REF (reçu : $arg)"; exit 2; }
     printf -v "ref_${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
   done
   for a in "${APPLIS[@]}"; do
     nom="ref_$a"; ref="${!nom}"
+    if [[ -z "$ref" ]]; then echo "= $(depot "$a") : laissé tel quel ($(lire "$a" | cut -c1-12))"; continue; fi
     sha="$(api "repos/$PROPRIETAIRE/$(depot "$a")/commits/$ref" --jq .sha || true)"
     sha_valide "$sha" || { erreur "$(depot "$a") : « $ref » introuvable sur GitHub"; exit 1; }
     ancien="$(lire "$a")"
@@ -181,12 +202,14 @@ refus_ci() {
 # de l'utilisateur ne sont pas touchés : le commit est construit à côté (index temporaire).
 cmd_pr() {
   verifier_gh; verifier_fichier; actualiser_main
-  local contenu c index arbre commit branche titre="" corps="" a avant apres url
+  local contenu c index arbre commit branche titre="" corps="" a avant apres url voulues=""
   if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then echo "$FICHIER_NOM est déjà celui de main : aucune PR à ouvrir."; return 0; fi
+  exiger_a_jour
   contenu="$(git -C "$RACINE" hash-object -w --path="$FICHIER_NOM" "$FICHIER")" || { erreur "lecture de $FICHIER_NOM par git impossible"; exit 1; }
-  for c in $(git -C "$RACINE" log --format=%H -n 50 origin/main -- "$FICHIER_NOM"); do
-    if [[ "$(git -C "$RACINE" rev-parse "$c:$FICHIER_NOM" 2>/dev/null)" == "$contenu" ]]; then titre="Retour arrière des versions $ENV_NOM (état de ${c:0:12})"; break; fi
-  done
+  for a in "${APPLIS[@]}"; do voulues="$voulues$(lire "$a") "; done
+  if [[ "$voulues" != "$(trois origin/main)" ]]; then for c in $(git -C "$RACINE" log --format=%H -n 50 origin/main -- "$FICHIER_NOM"); do
+    if [[ "$(trois "$c")" == "$voulues" ]]; then titre="Retour arrière des versions $ENV_NOM (état de ${c:0:12})"; break; fi
+  done; fi
   for a in "${APPLIS[@]}"; do
     avant="$(git -C "$RACINE" show "origin/main:$FICHIER_NOM" | sed -n "s/^$(variable "$a")=//p" | tr -d '\r')"; apres="$(lire "$a")"
     [[ "$avant" == "$apres" ]] || corps="$corps- $(depot "$a") : https://github.com/$PROPRIETAIRE/$(depot "$a")/compare/$avant...$apres"$'\n'
@@ -289,16 +312,40 @@ cmd_publier() {
 cmd_retour() {
   verifier_fichier
   git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM" || { erreur "$FICHIER_NOM a des modifications non commitées"; exit 1; }
-  actualiser_main
-  local cible="${ARGS[0]-}"
+  actualiser_main; exiger_a_jour
+  local cible="${ARGS[0]-}" c etat actuelles dernier="" a n vus=""
+  actuelles="$(trois origin/main)"
   if [[ -z "$cible" ]]; then
-    # Avant-dernier état du fichier dans l'historique de main
-    cible="$(git -C "$RACINE" log --format=%H -n 2 origin/main -- "$FICHIER_NOM" | sed -n 2p)"
+    # Dernier état de main dont une version au moins diffère : un commit qui ne change que l'en-tête ne compte pas.
+    # « dernier » finit sur le commit qui a mis en place les versions actuelles.
+    for c in $(git -C "$RACINE" log --format=%H origin/main -- "$FICHIER_NOM"); do
+      etat="$(trois "$c")"; [[ -n "$etat" ]] || continue
+      if [[ "$etat" != "$actuelles" ]]; then cible="$c"; break; fi
+      dernier="$c"
+    done
     [[ -n "$cible" ]] || { erreur "aucun état précédent de $FICHIER_NOM dans l'historique"; exit 1; }
+    if [[ -n "$dernier" && "$(git -C "$RACINE" log -1 --format=%s "$dernier")" == "Retour arrière"* ]]; then
+      erreur "les versions actuelles viennent déjà d'un retour arrière : un second « retour » remettrait la version que vous avez retirée"
+      echo "Choisir l'état voulu, puis : bash scripts/versions.sh retour$(option_env) COMMIT"
+      n=0
+      for c in $(git -C "$RACINE" log --format=%H origin/main -- "$FICHIER_NOM"); do
+        etat="$(trois "$c")"; [[ -n "$etat" && "$etat" != "$actuelles" && "$vus" != *"|$etat|"* ]] || continue
+        vus="$vus|$etat|"; n=$((n + 1)); [[ $n -le 10 ]] || break
+        # shellcheck disable=SC2086  # trois versions séparées par des espaces
+        set -- $etat
+        printf '  %s  %s  backend %s  front %s  admin %s%s\n' "${c:0:12}" "$(git -C "$RACINE" log -1 --format=%cs "$c")" "${1:0:12}" "${2:0:12}" "${3:0:12}" "$([[ $n == 1 ]] && echo "  ← celle que vous avez retirée")"
+      done
+      exit 1
+    fi
   fi
   git -C "$RACINE" cat-file -e "$cible:$FICHIER_NOM" 2>/dev/null || { erreur "$FICHIER_NOM absent du commit $cible"; exit 1; }
-  git -C "$RACINE" show "$cible:$FICHIER_NOM" >"$FICHIER"
-  if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then echo "Les versions sont déjà celles de ${cible:0:12} : rien à faire."; return 0; fi
+  etat="$(trois "$cible")"
+  [[ -n "$etat" ]] || { erreur "$FICHIER_NOM du commit $cible ne contient pas trois commits complets"; exit 1; }
+  if [[ "$etat" == "$actuelles" ]]; then echo "Les versions sont déjà celles de ${cible:0:12} : rien à faire."; return 0; fi
+  # Les versions seulement : les commentaires du fichier restent ceux d'aujourd'hui
+  # shellcheck disable=SC2086
+  set -- $etat
+  for a in "${APPLIS[@]}"; do ecrire "$a" "$1"; shift; done
   git -C "$RACINE" --no-pager diff --no-color origin/main -- "$FICHIER_NOM" | grep -E '^[-+]WISAL_' || true
   echo "✔ $FICHIER_NOM remis à l'état de ${cible:0:12} sur cet ordinateur (rien n'est encore envoyé)."
   echo "Étapes suivantes : bash scripts/versions.sh pr$(option_env), fusionner la PR, git pull, bash scripts/versions.sh publier$(option_env), puis Deploy dans Dokploy."
