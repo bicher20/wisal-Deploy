@@ -114,7 +114,9 @@ SECRETS=(JWTsecretValeur0123456789abcdef0123456789abcdef PEPPERvaleur0123456789a
          FGAvaleur0123456789abcdef0123456789abcdef0123 re_ResendCleSecrete0123456789 whsec_U2VjcmV0V2ViaG9va1Jlc2VuZDAxMjM0NTY3
          ResticMotDePasse0123456789abcdefghij AIzaSyCleServeurGoogle0123456789abcdefgh CmiStoreKeySecrete987
          PostgresMdp0123456789abcdef RedisMdp0123456789abcdef UmamiAdminMdp0123456789abcdef0123456789
-         '{"type":"service_account","client_email":"x@y.iam.gserviceaccount.com","private_key":"CLEGOOGLESECRETE0123"}')
+         '{"type":"service_account","client_email":"x@y.iam.gserviceaccount.com","private_key":"CLEGOOGLESECRETE0123"}'
+         IdentifiantControleExterne0123456789 UmamiAppSecret0123456789abcdef0123456789)
+VB=$(printf 'b%.0s' {1..40}); VF=$(printf 'f%.0s' {1..40}); VA=$(printf 'a%.0s' {1..40})   # commits factices en service
 
 rep() { local f; f="$D/http/$(cle "$1")"; shift; printf '%s\n' "$@" >"$f"; }
 fixtures() {  # fixtures DOSSIER production|recette
@@ -145,7 +147,7 @@ fixtures() {  # fixtures DOSSIER production|recette
   rep "GET https://$d/api/revalidate" 403 ""
   rep "GET https://$admin/connexion" 200 "x-robots-tag: noindex, nofollow" ""
   rep "GET https://$api/health" 200 "" '{"status":"ok","checks":{"database":"ok","redis":"ok"}}'
-  rep "GET https://$api/health/ready" 200 "" '{"status":"ok","checks":{"database":"ok","redis":"ok","outbox":"ok"}}'
+  rep "GET https://$api/health/ready" 200 "" '{"status":"ok","checks":{"database":"ok","redis":"ok","outbox":"ok","outbox_echecs":"ok","worker":"ok"}}'
   rep "GET https://$api/health/live" 200 "${secu[@]}" "$([[ $inst == recette ]] && echo 'x-robots-tag: noindex, nofollow')" "" '{"status":"ok"}'
   rep "GET https://$media/" 404 "x-robots-tag: noindex, nofollow" ""
   rep "GET https://tiles.$d/current.pmtiles" 206 "content-range: bytes 0-6/1000" "" "PMTiles"
@@ -168,14 +170,19 @@ fixtures() {  # fixtures DOSSIER production|recette
     echo "NODE_ENV=production"; echo "JWT_SECRET=${SECRETS[0]}"; echo "TOKEN_PEPPER=${SECRETS[1]}"; echo "API_INTERNAL_TOKEN=${SECRETS[2]}"
     echo "REVALIDATE_TOKEN=${SECRETS[3]}"; echo "OPENFGA_API_TOKEN=${SECRETS[4]}"; echo "RESEND_API_KEY=${SECRETS[5]}"; echo "RESEND_WEBHOOK_SECRET=${SECRETS[6]}"
     echo "DATABASE_URL=postgres://wisal:${SECRETS[10]}@postgres:5432/wisal"; echo "REDIS_URL=redis://:${SECRETS[11]}@redis:6379"
-    echo "UMAMI_URL=http://umami:3000"; echo "UMAMI_USERNAME=admin"; echo "UMAMI_PASSWORD=${SECRETS[12]}"; echo "GOOGLE_SEARCH_CONSOLE_CREDENTIALS=${SECRETS[13]}"
+    echo "UMAMI_URL=http://umami:3000"; echo "UMAMI_USERNAME=admin"; echo "UMAMI_PASSWORD=${SECRETS[12]}"; echo "UMAMI_DATABASE_URL=postgres://umami:${SECRETS[12]}x@postgres:5432/umami"; echo "GOOGLE_SEARCH_CONSOLE_CREDENTIALS=${SECRETS[13]}"
     echo "CLAMAV_HOST=clamav"; echo "EMAIL_FROM=Wisal <noreply@mail.wisal.ma>"; echo "WEB_URL=https://$site"; echo "API_PUBLIC_URL=https://$api"; echo "MEDIA_PUBLIC_URL=https://$media"
     echo "GOOGLE_PLACES_API_KEY=${SECRETS[8]}"; echo "GOOGLE_MAPS_BROWSER_KEY=AIzaNavigateur"
     echo "CMI_CLIENT_ID=600000001"; echo "CMI_STORE_KEY=${SECRETS[9]}"; echo "CMI_TEST_MODE=true"; echo "CMI_GATEWAY_URL=https://testpayment.cmi.co.ma/fim/est3Dgate"; echo "CMI_CALLBACK_RESPONSE=POSTAUTH"
     if [[ $inst == recette ]]; then echo "EMAIL_REDIRECT_TO=recette@wisal.ma"; echo "DEMO_DATA_ALLOWED=true"; echo "GOOGLE_CLIENT_ID="
     else echo "EMAIL_REDIRECT_TO="; echo "GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com"; fi
   } >"$D/docker/env_api"
-  printf 'PGPASSWORD=%s\nBACKUP_RESTIC_PASSWORD=%s\nBACKUP_ALERT_EMAIL=marouane@wisal.ma\n' "${SECRETS[10]}" "${SECRETS[7]}" >"$D/docker/env_sauvegarde"
+  printf 'PGPASSWORD=%s\nBACKUP_RESTIC_PASSWORD=%s\nBACKUP_ALERT_EMAIL=marouane@wisal.ma\nBACKUP_PING_URL=https://controle.wisal.test/%s\n' "${SECRETS[10]}" "${SECRETS[7]}" "${SECRETS[14]}" >"$D/docker/env_sauvegarde"
+  echo "SUPERVISION_ALERT_EMAIL=marouane@wisal.ma" >"$D/docker/env_supervision"
+  echo "APP_SECRET=${SECRETS[15]}" >"$D/docker/env_umami"
+  local v; v=versions.env; [[ $inst == recette ]] && v=versions-recette.env
+  rep "GET https://raw.githubusercontent.com/bicher20/wisal-Deploy/main/$v" 200 "" "# commentaire" "WISAL_BACKEND_VERSION=$VB" "WISAL_FRONT_VERSION=$VF" "WISAL_ADMIN_VERSION=$VA"
+  echo "$VB" >"$D/docker/version_api"; echo "$VB" >"$D/docker/version_worker"; echo "$VF" >"$D/docker/version_wisal-front$suf"; echo "$VA" >"$D/docker/version_wisal-admin$suf"
   printf 'API_INTERNAL_URL=http://wisal-api%s:4000\nAPI_INTERNAL_TOKEN=%s\nREVALIDATE_TOKEN=%s\n' "$suf" "${SECRETS[2]}" "${SECRETS[3]}" >"$D/docker/swarm_env_wisal-front$suf"
   echo "statut=204" >"$D/docker/exec_webhook_signe"
   echo PONG >"$D/docker/exec_redis_ping"; echo "/var/run/postgresql:5432 - accepting connections" >"$D/docker/exec_pg_isready"
@@ -229,6 +236,14 @@ lancer "$TMP/av"
 cp -R "$TMP/vert" "$TMP/sans-ready"; echo 404 >"$TMP/sans-ready/http/$(cle 'GET https://api.wisal.ma/health/ready')"
 lancer "$TMP/sans-ready"
 [[ $CODE == 0 ]] && grep -q 'WISAL PRÊT' <<<"$SORTIE" && grep -q 'antérieure au 22/12/2026' <<<"$SORTIE"; verifier $? "API sans /health/ready (version antérieure) : information, toujours prêt"
+
+cp -R "$TMP/vert" "$TMP/ancienne"; rm -f "$TMP/ancienne/docker/version_"*; rep_ready="$TMP/ancienne/http/$(cle 'GET https://api.wisal.ma/health/ready')"
+printf '200\n\n{"status":"ok","checks":{"database":"ok","redis":"ok","outbox":"ok"}}\n' >"$rep_ready"
+lancer "$TMP/ancienne"
+[[ $CODE == 0 ]] && [[ $(grep -c 'version en service inconnue' <<<"$SORTIE") == 4 ]]; verifier $? "images sans version inscrite et API sans état du worker : information, toujours prêt"
+cp -R "$TMP/recette" "$TMP/rec3"; sed -i -e '/^BACKUP_PING_URL=/d' -e 's/^BACKUP_ALERT_EMAIL=.*/BACKUP_ALERT_EMAIL=/' "$TMP/rec3/docker/env_sauvegarde"; : >"$TMP/rec3/docker/env_supervision"
+lancer "$TMP/rec3" --recette
+[[ $CODE == 0 ]] && grep -q '⚠ BACKUP_PING_URL vide' <<<"$SORTIE" && grep -q '⚠ SUPERVISION_ALERT_EMAIL vide' <<<"$SORTIE"; verifier $? "recette sans adresses d'alerte : conseils, toujours prête"
 
 echo "Mesure d'audience : conseils"
 cp -R "$TMP/vert" "$TMP/umami"; echo 'ghcr.io/umami-software/umami:3.5.1' >"$TMP/umami/docker/image_umami"; sed -i '/^GOOGLE_SEARCH_CONSOLE_CREDENTIALS=/d' "$TMP/umami/docker/env_api"
@@ -287,6 +302,16 @@ cas "Access contournable par l'IP" "deploy.wisal.ma est joignable directement pa
 cas "ACME bloqué par Access" "renouvellement du certificat de deploy.wisal.ma sera bloqué" -- "printf '302\nlocation: https://wisal.cloudflareaccess.com/cdn-cgi/access/login\n\n' > $(H 'GET http://deploy.wisal.ma/.well-known/acme-challenge/wisal-doctor')"
 cas "API dégradée" "API en mauvaise santé" -- "printf '503\n\n{\"status\":\"degraded\",\"checks\":{\"database\":\"ko\",\"redis\":\"ok\"}}\n' > $(H 'GET https://api.wisal.ma/health')"
 cas "Outbox en retard" "API non prête" -- "printf '503\n\n{\"status\":\"degraded\",\"checks\":{\"database\":\"ok\",\"redis\":\"ok\",\"outbox\":\"en_retard\"}}\n' > $(H 'GET https://api.wisal.ma/health/ready')"
+cas "Worker bloqué" "Le worker n'avance plus" -- "printf '200\n\n{\"status\":\"ok\",\"checks\":{\"outbox\":\"ok\",\"outbox_echecs\":\"ok\",\"worker\":\"ko\"}}\n' > $(H 'GET https://api.wisal.ma/health/ready')"
+cas "Droits non appliqués" "Des droits d'accès n'ont pas pu être appliqués" -- "printf '200\n\n{\"status\":\"ok\",\"checks\":{\"outbox\":\"ok\",\"outbox_echecs\":\"a_traiter\",\"worker\":\"ok\"}}\n' > $(H 'GET https://api.wisal.ma/health/ready')"
+cas "Deploy oublié : API" "api : version cccccccccccc en service, versions.env demande bbbbbbbbbbbb" -- "printf 'c%.0s' {1..40} > docker/version_api"
+cas "Deploy oublié : site" "wisal-front : version cccccccccccc en service, versions.env demande ffffffffffff" -- "printf 'c%.0s' {1..40} > docker/version_wisal-front"
+cas "Umami : mot de passe administrateur d'exemple" "Valeurs d'exemple encore en place : UMAMI_ADMIN_PASSWORD" -- "sed -i 's/^UMAMI_PASSWORD=.*/UMAMI_PASSWORD=remplacer-par-64-caracteres-hexadecimaux-umami-admin/' docker/env_api"
+cas "Umami : mot de passe de la base d'exemple" "Valeurs d'exemple encore en place : UMAMI_DB_PASSWORD" -- "sed -i 's#^UMAMI_DATABASE_URL=.*#UMAMI_DATABASE_URL=postgres://umami:remplacer-par-64-caracteres@postgres:5432/umami#' docker/env_api"
+cas "Umami : secret d'application d'exemple" "Valeurs d'exemple encore en place : UMAMI_APP_SECRET" -- "echo APP_SECRET=remplacer-par-64-caracteres-hexadecimaux-umami-application > docker/env_umami"
+cas "Production : pas d'alerte de sauvegarde" "BACKUP_ALERT_EMAIL vide" -- "sed -i 's/^BACKUP_ALERT_EMAIL=.*/BACKUP_ALERT_EMAIL=/' docker/env_sauvegarde"
+cas "Production : pas d'alerte de supervision" "SUPERVISION_ALERT_EMAIL vide" -- "echo SUPERVISION_ALERT_EMAIL= > docker/env_supervision"
+cas "Production : pas de contrôle externe" "BACKUP_PING_URL vide" -- "sed -i '/^BACKUP_PING_URL=/d' docker/env_sauvegarde"
 cas "Worker arrêté" "Service worker : unhealthy" -- "echo unhealthy > docker/etat_worker"
 cas "ClamAV absent" "Service clamav : absent" -- "rm docker/etat_clamav"
 cas "Supervision arrêtée" "Service supervision : unhealthy" -- "echo unhealthy > docker/etat_supervision"

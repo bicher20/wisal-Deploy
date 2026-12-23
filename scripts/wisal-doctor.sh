@@ -237,6 +237,17 @@ p_image() {
   local id; id=$(id_conteneur "$1"); [[ -n "$id" ]] || return 0
   docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null
 }
+# p_version SERVICE → commit inscrit dans l'image qui tourne (/app/VERSION, posé à la construction) ; vide s'il n'y est pas
+p_version() {
+  if [[ -n "$SIM" ]]; then cat "$SIM/docker/version_$1" 2>/dev/null; return 0; fi
+  local id
+  case "$1" in
+    wisal-*) id=$(docker ps -q --filter "label=com.docker.swarm.service.name=$1" 2>/dev/null | head -n 1) ;;
+    *) id=$(id_conteneur "$1") ;;
+  esac
+  [[ -n "$id" ]] || return 0
+  docker exec "$id" cat /app/VERSION 2>/dev/null | tr -d '\r' | head -n 1
+}
 # p_exec ÉTIQUETTE SERVICE COMMANDE [VARIABLES -e…] → sortie de la commande dans le conteneur (script sur l'entrée standard possible)
 p_exec() {
   local etiq="$1" service="$2" commande="$3"; shift 3
@@ -514,6 +525,9 @@ if groupe api; then
   # Disponibilité réelle (22/12/2026) : base, Redis et retard de l'outbox OpenFGA (worker arrêté ?)
   rep=$(p_http GET "https://$API/health/ready"); corps=$(http_corps "$rep"); code=$(http_code "$rep")
   if [[ "$code" == 200 && "$corps" == *'"status":"ok"'* ]]; then ok "API prête (base, Redis, outbox à jour) : https://$API/health/ready"
+    # États d'information, absents des API antérieures au 23/12/2026
+    if [[ "$corps" == *'"worker":"ko"'* ]]; then ko "Le worker n'avance plus (e-mails, codes de connexion et tâches planifiées arrêtés)" "Dokploy → Compose wisal → Logs du service worker, puis Restart de ce service."; fi
+    if [[ "$corps" == *'"outbox_echecs":"a_traiter"'* ]]; then ko "Des droits d'accès n'ont pas pu être appliqués" "terminal du service api : node dist/scripts/outbox.js lister, puis rejouer ou acquitter chaque ligne (docs/09 § 14.1)."; fi
   elif [[ "$code" == 404 ]]; then info "Sonde https://$API/health/ready absente : version de l'API antérieure au 22/12/2026."
   else
     detail=$(printf '%s' "$corps" | grep -oE '"(database|redis|outbox)":"(ko|en_retard)"' | tr -d '"' | tr '\n' ' ')
@@ -590,6 +604,16 @@ else
           elif [[ "$r" == absent ]]; then ko "Application $app introuvable" "Dokploy → Create Service → Application, App Name exactement « $app » (docs/09 section 7.2)."
           else ko "Application $app : $r répliques prêtes" "Dokploy → $app → Deployments / Logs."; fi
         done
+        # Version réellement en service, comparée au fichier de versions de main (dépôt public)
+        fichier_versions=versions.env; [[ $INSTANCE == recette ]] && fichier_versions=versions-recette.env
+        declarees=$(http_corps "$(p_http GET "https://raw.githubusercontent.com/bicher20/wisal-Deploy/main/$fichier_versions")")
+        for paire in api:BACKEND worker:BACKEND "wisal-front$SUFFIXE:FRONT" "wisal-admin$SUFFIXE:ADMIN"; do
+          s="${paire%%:*}"; voulue=$(val "$declarees" "WISAL_${paire##*:}_VERSION"); vue=$(p_version "$s")
+          if [[ ! "$vue" =~ ^[0-9a-f]{40}$ ]]; then info "$s : version en service inconnue (image construite sans /app/VERSION)."
+          elif [[ -z "$voulue" ]]; then info "$s : version ${vue:0:12} en service ($fichier_versions illisible sur GitHub, pas de comparaison)."
+          elif [[ "$vue" == "$voulue" ]]; then ok "$s : version ${vue:0:12} en service, celle de $fichier_versions"
+          else ko "$s : version ${vue:0:12} en service, $fichier_versions demande ${voulue:0:12}" "bash scripts/versions.sh publier (votre ordinateur) si ce n'est pas fait, puis Deploy dans Dokploy (oublié ou en échec : onglet Deployments)."; fi
+        done
       fi
 
       if groupe env; then
@@ -607,6 +631,11 @@ else
         for v in JWT_SECRET TOKEN_PEPPER API_INTERNAL_TOKEN REVALIDATE_TOKEN OPENFGA_API_TOKEN; do
           x=$(val "$ENV_API" "$v"); [[ -n "$x" && ${#x} -lt 32 ]] && courtes="$courtes $v"
         done
+        # Mesure d'audience : les valeurs de env.exemple sont publiques et assez longues pour être acceptées par Umami
+        ENV_UMAMI=$(p_env umami)
+        x=$(val "$ENV_API" UMAMI_PASSWORD); if [[ -n "$x" ]] && factice "$x"; then factices="$factices UMAMI_ADMIN_PASSWORD"; fi
+        x=$(val "$ENV_API" UMAMI_DATABASE_URL); if [[ -n "$x" ]] && factice "$x"; then factices="$factices UMAMI_DB_PASSWORD"; fi
+        x=$(val "$ENV_UMAMI" APP_SECRET); if [[ -n "$x" ]] && factice "$x"; then factices="$factices UMAMI_APP_SECRET"; fi
         [[ -z "$manquantes" ]] && ok "Variables obligatoires de l'API présentes" || ko "Variables manquantes dans le Compose :$manquantes" "Dokploy → Compose → Environment : coller les lignes du fichier wisal-secrets-….env (scripts/generer-secrets.sh) et les clés tierces, puis Deploy."
         [[ -z "$factices" ]] || ko "Valeurs d'exemple encore en place :$factices" "remplacer par les vraies valeurs (fichier de secrets généré, clés Resend), puis Deploy."
         [[ -z "$courtes" ]] || ko "Secrets trop courts (32 caractères au moins) :$courtes" "les régénérer avec scripts/generer-secrets.sh."
@@ -622,8 +651,14 @@ else
         if [[ -z "$rmdp" ]]; then ko "BACKUP_RESTIC_PASSWORD absent (service sauvegarde)" "coller la ligne du fichier de secrets dans Dokploy → Environment, puis Deploy."
         elif factice "$rmdp" || [[ ${#rmdp} -lt 24 ]]; then ko "BACKUP_RESTIC_PASSWORD factice ou trop court (24 caractères au moins)" "valeur du fichier de secrets généré (2 copies hors ligne)."
         else ok "Mot de passe des sauvegardes présent ($(printf '%s' "$rmdp" | wc -c | tr -d ' ') caractères)"; fi
+        # Alertes : obligatoires en production avant l'ouverture, conseil en recette
+        signaler() { if [[ $INSTANCE == production ]]; then ko "$1" "$2"; else avert "$1" "$2"; fi; }
         alerte=$(val "$ENV_SAUV" BACKUP_ALERT_EMAIL)
-        if [[ -z "$alerte" ]] || factice "$alerte"; then avert "BACKUP_ALERT_EMAIL vide ou d'exemple : aucune alerte si une sauvegarde échoue" "renseigner votre adresse dans Dokploy → Environment."; else ok "Alerte d'échec de sauvegarde : adresse renseignée"; fi
+        if [[ -z "$alerte" ]] || factice "$alerte"; then signaler "BACKUP_ALERT_EMAIL vide ou d'exemple : aucune alerte si une sauvegarde échoue" "renseigner votre adresse dans Dokploy → Environment, puis Deploy."; else ok "Alerte d'échec de sauvegarde : adresse renseignée"; fi
+        alerte=$(val "$(p_env supervision)" SUPERVISION_ALERT_EMAIL)
+        if [[ -z "$alerte" ]] || factice "$alerte"; then signaler "SUPERVISION_ALERT_EMAIL vide ou d'exemple : aucune alerte si le site ou l'API tombe" "renseigner votre adresse (de préférence hors wisal.ma) dans Dokploy → Environment, puis Deploy."; else ok "Alerte de la supervision : adresse renseignée"; fi
+        if [[ "$(val "$ENV_SAUV" BACKUP_PING_URL)" == https://* ]]; then ok "Contrôle externe des sauvegardes : adresse renseignée"
+        else signaler "BACKUP_PING_URL vide : si le serveur ou Resend tombe, personne n'est prévenu que les sauvegardes s'arrêtent" "créer un contrôle externe gratuit (docs/09 § 13.9) et coller son adresse https dans Dokploy → Environment, puis Deploy."; fi
         ENV_FRONT=$(p_env_swarm "wisal-front$SUFFIXE")
         for v in API_INTERNAL_TOKEN REVALIDATE_TOKEN; do
           xa=$(val "$ENV_API" "$v"); xf=$(val "$ENV_FRONT" "$v")
