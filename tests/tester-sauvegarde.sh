@@ -293,7 +293,15 @@ q dokt_wisal -c "delete from journal" >/dev/null 2>&1 && ko "déclencheur perdu"
 [ "$(psql -X -At -U dokt_um -d dokt_um -c 'select count(*) from visite' 2>&1)" = 200 ] && ok "mesure d'audience lisible par le rôle d'Umami" || ko "Umami ne lit plus ses tables"
 [ "$(q postgres -c "select has_database_privilege('dokt_um', 'dokt_wisal', 'connect') or has_database_privilege('dokt_um', 'dokt_openfga', 'connect')")" = f ] && ok "le rôle d'Umami n'entre pas dans les autres bases" || ko "CONNECT resté ouvert"
 [ "$(bases_de_test | grep -c '_avant_')" = 3 ] && ok "bases d'avant gardées" || ko "bases d'avant"
-MOT=REVENIR; W "$RESTAURER" revenir > "$T/sortie10m.log" 2>&1 || { cat "$T/sortie10m.log"; ko "revenir"; }
+MOT=REVENIR; R=0; W "$RESTAURER" revenir --bases dokt_wisal > "$T/sortie10p.log" 2>&1 || R=$?
+[ $R -ne 0 ] && grep -q -- '--separement' "$T/sortie10p.log" && [ "$(bases_de_test | grep -c '_avant_')" = 3 ] && ok "« revenir » pour la base principale seule : refus sans l'option explicite" || { cat "$T/sortie10p.log"; ko "revenir sur deux dates différentes (code $R)"; }
+AVANT_FGA=$(bases_de_test | grep '^dokt_openfga_avant_')
+psql -X -q -d "$AVANT_FGA" -c "select pg_sleep(900)" >/dev/null 2>&1 & PID_CONNEXION=$!
+for _ in $(seq 1 20); do [ "$(q postgres -c "select count(*) from pg_stat_activity where datname = '$AVANT_FGA'")" = 1 ] && break; sleep 0.5; done
+R=0; W "$RESTAURER" revenir > "$T/sortie10q.log" 2>&1 || R=$?
+[ $R -ne 0 ] && grep -q "bases encore utilisées : $AVANT_FGA" "$T/sortie10q.log" && [ "$(bases_de_test | grep -c '_avant_')" = 3 ] && ok "« revenir » avec une session sur une base d'avant : refus qui la nomme" || { cat "$T/sortie10q.log"; ko "session sur une base d'avant (code $R)"; }
+q postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = '$AVANT_FGA'" >/dev/null; wait "$PID_CONNEXION" 2>/dev/null || true
+W "$RESTAURER" revenir > "$T/sortie10m.log" 2>&1 || { cat "$T/sortie10m.log"; ko "revenir"; }
 [ "$(q dokt_wisal -c "select count(*) from comptes where nom = 'arrivé pendant'")" = 1 ] && [ "$(q dokt_openfga -c 'select count(*) from tuple')" = 0 ] && [ "$(bases_de_test | grep -c '_annulee_')" = 3 ] \
   && ok "« revenir » remet ensemble les bases d'avant la restauration" || ko "revenir : bases"
 W "$RESTAURER" revenir > "$T/sortie10n.log" 2>&1 && ko "revenir sans base d'avant" || ok "« revenir » sans base d'avant : refus"

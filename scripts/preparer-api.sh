@@ -55,15 +55,6 @@ fi
 
 ancienne="$(docker inspect -f '{{.Image}}' "$API")"
 sante() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$API"; }
-# L'image gardée est le secours de « --revenir » : elle n'est remplacée que par une image qui fonctionne
-etat="$(sante)"
-if [[ "$etat" == healthy ]]; then
-  docker tag "$ancienne" "$GARDEE"; echo "✔ Image en service gardée sous le nom $GARDEE"
-elif docker image inspect "$GARDEE" >/dev/null 2>&1; then
-  echo "⚠ L'API en service n'est pas en bonne santé ($etat) : l'image gardée auparavant est conservée, « --revenir » la remettra."
-else
-  echo "⚠ L'API en service n'est pas en bonne santé ($etat) et aucune image n'est gardée : « --revenir » ne sera pas possible."
-fi
 annuler() { docker tag "$ancienne" "$IMAGE"; erreur "$1. Rien n'a changé pour l'API en service ; ne pas cliquer sur Deploy."; }
 echo "Construction de la nouvelle API (5 à 10 minutes)…"
 compose build api || annuler "construction en échec"
@@ -97,14 +88,22 @@ function cle(x) { gsub(/"/, "", x); sub(/^public\./, "", x); return x }
 function masque(x) { gsub(/"[^"]*"/, "\"\"", x); return x }
 function mot(x) { match(x, /^[^ (]+/); return substr(x, 1, RLENGTH) }
 function sauter(x) { x = substr(x, RLENGTH + 1); sub(/^ /, "", x); return x }
-function action_sure(t, a,   m, c, k, i, l) {
+function action_sure(t, a,   m, c, k, i, l, x) {
   m = masque(a)
   if ((t in neuve) && m ~ /^add /) return 1
   if (m ~ /^add column /) {
     k = (m ~ /^add column if not exists /); sub(/^add column (if not exists )?/, "", a); c = cle(mot(a))
     m = masque(a) " "
     if (m ~ /[ )](unique|check|primary|generated|exclude)[ (]/) return 0
-    if (m ~ / not null / && (m !~ / default / || m ~ / default null /)) return 0
+    # Valeur obligatoire : il faut un défaut, sans « null » nulle part dedans (null::text, (null), cast(null as …))
+    if (m ~ / not null /) {
+      gsub(/ not null /, " ", m)
+      if (m !~ / default / || m ~ / default (.*[^a-z0-9_])?null[^a-z0-9_]/) return 0
+    } else if (m !~ / default /) {
+      # Type maison sans défaut : un « domain » peut interdire le vide. Types courants et énumérations de cette migration
+      mot(a); x = sauter(a); match(x, /^[^ (\[]+/); x = cle(substr(x, 1, RLENGTH))
+      if (!(x in enumeration) && x !~ TYPES) return 0
+    }
     if (!k) ajoutee[t, c] = 1
     return 1
   }
@@ -118,11 +117,14 @@ function action_sure(t, a,   m, c, k, i, l) {
 function sure(x,   m, t, i, c, p, a) {
   m = masque(x)
   if (m ~ /^create table (if not exists )?[^ (]+ ?\(/) {
-    if (m ~ /\) ?(inherits|partition)[ (]/) return 0
+    # Rien après la parenthèse des colonnes : ni « as select », qui exécute du code, ni inherits, partition…
+    p = 0; for (i = index(m, "("); i <= length(m); i++) { c = substr(m, i, 1); if (c == "(") p++; if (c == ")" && --p == 0) break }
+    if (substr(m, i + 1) !~ /^ *$/) return 0
     if (m !~ /^create table if not exists /) { sub(/^create table /, "", x); neuve[cle(mot(x))] = 1 }
     return 1
   }
-  if (m ~ /^create type [^ ]+ as enum ?\(/ || m ~ /^create index / || m ~ /^alter type [^ ]+ add value / || m ~ /^comment on /) return 1
+  if (m ~ /^create type [^ ]+ as enum ?\(/) { sub(/^create type /, "", x); enumeration[cle(mot(x))] = 1; return 1 }
+  if (m ~ /^create index / || m ~ /^alter type [^ ]+ add value / || m ~ /^comment on /) return 1
   if (m ~ /^create unique index /) {
     sub(/^create unique index (concurrently )?(if not exists )?/, "", x); mot(x); x = sauter(x)
     if (x !~ /^on /) return 0
@@ -138,6 +140,7 @@ function sure(x,   m, t, i, c, p, a) {
   }
   return 0
 }
+BEGIN { TYPES = "^(uuid|text|citext|varchar|char|character|bpchar|int|int2|int4|int8|integer|smallint|bigint|numeric|decimal|real|float|float4|float8|double|bool|boolean|date|time|timetz|timestamp|timestamptz|interval|json|jsonb|bytea|inet|cidr|tsvector|geometry|geography)$" }
 { texte = texte $0 "\n" }
 END {
   n = length(texte); i = 1; sortie = ""; mauvais = 0
@@ -164,13 +167,15 @@ END {
       c = substr(texte, i, p + 1); gsub(/[ \t\r\n;(),]/, "_", c); sortie = sortie c; i += p + 1; continue
     }
     if (c == "$" && match(substr(texte, i), /^\$[A-Za-z0-9_]*\$/)) {
-      marque = substr(texte, i, RLENGTH); i += RLENGTH; p = index(substr(texte, i), marque)
+      # Collé à un nom, « $ » en fait partie et n ouvre pas de bloc : trop trompeur pour être accepté
+      if (i > 1 && index(" \t\r\n(),;=.:|<>+*/-[]", substr(texte, i - 1, 1)) == 0) { mauvais = 1; break }
+      match(substr(texte, i), /^\$[A-Za-z0-9_]*\$/); marque = substr(texte, i, RLENGTH); i += RLENGTH; p = index(substr(texte, i), marque)
       if (!p) { mauvais = 1; break }
       i += p - 1 + length(marque); sortie = sortie " $$ "; continue
     }
     sortie = sortie tolower(c); i++
   }
-  if (mauvais) { print "texte, commentaire ou bloc non terminé"; exit }
+  if (mauvais) { print "texte, commentaire ou bloc non terminé, ou « $ » collé à un nom"; exit }
   gsub(/[ \t\r\n\f]+/, " ", sortie); k = split(sortie, instr, ";")
   for (j = 1; j <= k; j++) {
     x = instr[j]; sub(/^ /, "", x); sub(/ $/, "", x)
@@ -191,6 +196,16 @@ if [[ -n "$nouvelles" ]]; then
 fi
 # Conteneur à usage unique de la nouvelle image : mêmes variables et réseaux que l'API, mais invisible de Traefik
 compose run --rm --no-deps -T api node dist/src/db/migrate.js || annuler "migration en échec (annulée par la base)"
-echo "✔ Migrations appliquées, l'API en service n'a pas été touchée ($(sante))"
+# L'image gardée est le secours de « --revenir » : remplacée seulement maintenant qu'une image différente est prête, et
+# seulement par une image qui fonctionne. Relancer le script sans nouveauté, ou un échec, ne la change pas.
+etat="$(sante)"
+if [[ "$etat" == healthy ]]; then
+  docker tag "$ancienne" "$GARDEE"; echo "✔ Image en service gardée sous le nom $GARDEE"
+elif docker image inspect "$GARDEE" >/dev/null 2>&1; then
+  echo "⚠ L'API en service n'est pas en bonne santé ($etat) : l'image gardée auparavant est conservée, « --revenir » la remettra."
+else
+  echo "⚠ L'API en service n'est pas en bonne santé ($etat) et aucune image n'est gardée : « --revenir » ne sera pas possible."
+fi
+echo "✔ Migrations appliquées, l'API en service n'a pas été touchée ($etat)"
 echo "À faire maintenant : Dokploy → Compose « wisal$([[ -n "$SUFFIXE" ]] && echo '-recette') » → Deploy (la construction est déjà faite)."
 echo "API_PREPAREE"

@@ -67,6 +67,11 @@ jobs:
           python3 -c "import yaml" 2>/dev/null || pip install --quiet pyyaml
           command -v shellcheck >/dev/null
 
+      # awk habituel d'Ubuntu, donc du serveur : tester-versions.sh rejoue avec lui l'analyse SQL de preparer-api.sh
+      - name: mawk
+        if: runner.environment == 'github-hosted'
+        run: command -v mawk || { sudo apt-get update -q; sudo apt-get install -y -q --no-install-recommends mawk; }
+
       # verifier-config.py compare aussi le rendu sans Docker (repli des postes sans droits administrateur) à docker compose config
       - name: Compose et routage Traefik
         run: |
