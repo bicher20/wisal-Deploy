@@ -124,6 +124,8 @@ endpoints:
   # Worker et droits d'accès non appliqués (23/12/2026) : états d'information de /health/ready, sans effet sur son code
   # HTTP. « != » et non « == ok » : une API qui n'expose pas encore ces deux champs (ou ne répond pas, ce que signale déjà
   # api-interne) laisse ces sondes vertes ; elles ne rougissent que sur un état anormal écrit par l'API.
+  # À FAIRE (noté le 23/12/2026) : passer à « == ok » une fois en ligne l'API du lot B3, qui expose ces deux états ; d'ici là,
+  # « == ok » serait en panne permanente. Changer aussi tests/verifier-config.py.
   - name: worker
     group: interne
     url: "http://api:4000/health/ready"

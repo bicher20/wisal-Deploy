@@ -592,7 +592,7 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
 2. Sur votre ordinateur, dans le dossier `wisal-deploy` (`git pull` d'abord) :
    ```bash
    bash scripts/versions.sh proposer            # versions.env ← dernier commit de main des 3 dépôts ; affiche les liens des changements
-   # variantes : … proposer front=main (une seule appli) · … proposer backend=v1.4.0 (étiquette) · … proposer --depuis-recette
+   # variantes : … proposer front=main (cette application seulement, les autres ne changent pas) · … proposer backend=v1.4.0 (étiquette) · … proposer --depuis-recette
    bash scripts/versions.sh pr                  # branche + PR ; affiche les commandes à recopier pour la suite
    gh pr checks ADRESSE_DE_LA_PR --watch        # attendre les contrôles (quelques minutes)
    gh pr merge ADRESSE_DE_LA_PR --merge --delete-branch
@@ -611,8 +611,9 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
    powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 retour [-Recette] [COMMIT]
    ```
    (`-ExecutionPolicy Bypass` ne vaut que pour la commande lancée.) Les contrôles du dépôt se lancent aussi sans Docker : `python tests/verifier-config.py` et `python tests/verifier-env-api.py --applis DOSSIER` passent en « MODE SANS DOCKER » (compose rendu par `tests/compose_sans_docker.py`, PyYAML) ; `tests/tester-supervision.sh` se limite alors aux contrôles statiques. Ce qui exige Docker (construction et lancement de l'image Gatus, `docker compose config`) reste vérifié par la CI, qui compare aussi les deux rendus.
-3. Si l'API change : préparer la mise à jour sur le serveur (§ 11.1), l'ancienne API restant en ligne.
-4. Dans Dokploy, cliquer sur **Deploy** des services que `publier` indique (seulement ceux qui ont changé), **dans l'ordre API, admin, site** (§ 11.3) :
+3. Si la PR de l'API contient une migration de base : **instantané netcup** puis `wisal-sauvegarde` (§ 13.3), **avant** l'étape 4, qui applique déjà les migrations.
+4. Si l'API change : préparer la mise à jour sur le serveur (§ 11.1), l'ancienne API restant en ligne.
+5. Dans Dokploy, cliquer sur **Deploy** des services que `publier` indique (seulement ceux qui ont changé), **dans l'ordre API, admin, site** (§ 11.3) :
 
 | Changement dans… | Service à déployer | Coupure |
 |---|---|---|
@@ -622,8 +623,7 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
 | `wisal-deploy` : `dokploy/docker-compose.yml` ou variables | **wisal** (Compose) | 10 à 30 s |
 | `wisal-deploy` : `dokploy/traefik/wisal.yml` | recopier le fichier (7.4) | aucune |
 
-5. Suivre l'onglet *Deployments* (« Done »), vérifier la page concernée, puis sur le serveur `bash ~/wisal-doctor.sh --seulement services` : il compare la version **qui tourne** à `versions.env`. `versions.sh etat` → `VERSIONS_A_JOUR` ne prouve que l'état des branches GitHub, pas qu'un Deploy a été fait.
-6. Avant une mise à jour importante de l'API (migration de base signalée dans la PR) : **instantané netcup** puis `wisal-sauvegarde`.
+6. Suivre l'onglet *Deployments* (« Done »), vérifier la page concernée, puis sur le serveur `bash ~/wisal-doctor.sh --seulement services` : il compare la version **qui tourne** à `versions.env`. `versions.sh etat` → `VERSIONS_A_JOUR` ne prouve que l'état des branches GitHub, pas qu'un Deploy a été fait.
 
 Bonne pratique : passer d'abord par la recette (`proposer --recette`, `publier --recette`, Deploy des services `-test`, § 18), puis `proposer --depuis-recette` : la production reçoit exactement ce qui a été testé.
 
@@ -637,10 +637,10 @@ Au Deploy, Docker arrête l'ancienne API, puis la nouvelle applique les migratio
 bash ~/preparer-api.sh              # recette : --recette
 ```
 
-Le script garde l'image en service (`wisal-backend:precedente`), construit la nouvelle, puis applique ses migrations dans un conteneur à part. L'ancienne API répond pendant ce temps. `API_PREPAREE` : cliquer sur **Deploy**, la coupure se limite au redémarrage. Échec : rien n'a changé pour les visiteurs, ne pas cliquer sur Deploy.
+Le script garde l'image en service (`wisal-backend:precedente`), construit la nouvelle, puis applique ses migrations dans un conteneur à part. L'ancienne API répond pendant ce temps. `API_PREPAREE` : cliquer sur **Deploy**, la coupure se limite au redémarrage. Échec : rien n'a changé pour les visiteurs, ne pas cliquer sur Deploy. L'image gardée n'est remplacée que si l'API en service est en bonne santé (« healthy ») : après un Deploy raté, relancer le script pour préparer un correctif ne fait pas perdre la bonne image. Limite : une API qui répond mais fonctionne mal est « healthy » ; dans ce cas, `--revenir` **avant** de préparer le correctif.
 
 - **Migration additive** (nouvelles tables, colonnes ou valeurs, comme `0059_outbox_echecs`) : l'ancienne API et l'ancien worker continuent de fonctionner sur la base migrée. C'est le cas normal.
-- **Migration qui retire, renomme ou durcit** : le script s'arrête et la montre. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure.
+- **Toute autre migration** : le script s'arrête et montre les instructions. Il n'accepte qu'une liste courte de simples ajouts : table et énumération nouvelles, index non unique, colonne facultative ou avec valeur par défaut, valeur d'énumération, commentaire ; et les contraintes, index uniques et clés étrangères qui portent sur une table ou une colonne créée par la même migration. Il s'arrête aussi si une migration déjà appliquée a changé de contenu : elle ne serait pas rejouée. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure. S'arrêter n'est pas un signe de défaut : beaucoup de migrations modifient aussi des données. Sur les 60 migrations de l'API (0000 à 0059), 33 passent, dont `0059_outbox_echecs`, et 27 s'arrêtent, presque toutes parce qu'elles écrivent des données (`INSERT`, `UPDATE`, `DELETE`), les autres pour une contrainte, un index unique, un trigger ou une extension.
 - Le script lit le Compose du **dernier** Deploy. Si `wisal-deploy` change aussi `docker-compose.yml`, ce changement n'arrive qu'au Deploy lui-même.
 - Un nettoyage des images par Dokploy (*Docker Cleanup*) peut effacer l'image gardée : ne pas le lancer entre la préparation et la vérification.
 
@@ -672,11 +672,12 @@ L'ancien admin et l'ancien site tournent quelques minutes avec la nouvelle API :
 
 ## 12. Retour arrière
 
-- **API en panne juste après un Deploy** (le plus rapide, environ 1 minute, ni GitHub ni construction) : sur le serveur, `bash ~/preparer-api.sh --revenir`. La base n'est pas touchée : possible seulement si la migration était additive. Faire ensuite le retour des versions ci-dessous, sinon le prochain Deploy remettra la version retirée.
+- **API en panne juste après un Deploy** (le plus rapide, environ 1 minute, ni GitHub ni construction) : sur le serveur, `bash ~/preparer-api.sh --revenir`, **sans relancer** `preparer-api.sh` avant. La base n'est pas touchée : possible seulement si la migration était additive. Faire ensuite le retour des versions ci-dessous, sinon le prochain Deploy remettra la version retirée.
 - **Revenir aux versions précédentes** (cas normal, 10 à 15 minutes, contrôles de la PR compris) :
   ```bash
   bash scripts/versions.sh retour              # versions.env ← état d'avant la dernière mise en ligne, sur votre ordinateur
   # ou : bash scripts/versions.sh retour <commit de wisal-deploy>   (n'importe quel état passé, voir git log versions.env)
+  # Deux retours de suite : le script refuse et liste les états possibles, pour ne pas remettre la version retirée
   bash scripts/versions.sh pr                  # PR « Retour arrière des versions… » ; attendre les contrôles, fusionner
   git pull
   bash scripts/versions.sh publier             # les branches « production » reculent sur les anciens commits
@@ -772,12 +773,12 @@ Dokploy → Compose wisal → terminal du conteneur **sauvegarde** :
 
 Tout se fait sur le serveur avec la commande **`wisal-restauration`** du conteneur `sauvegarde` (décision du 23/12/2026). Elle restaure chaque base **à côté**, dans une base neuve, la contrôle, puis met les trois en place d'un seul coup. Un échec avant ce moment laisse la production telle quelle. L'ancienne procédure, `pg_restore` par-dessus la base existante, est **abandonnée** : après une migration plus récente que la sauvegarde, elle échouait en route, laissait un mélange de deux dates, sautait les autorisations, et l'API ne pouvait plus démarrer.
 
-Prévoir sur le disque une place libre égale à la taille des bases, jusqu'à l'étape 8.
+Il faut sur le disque de PostgreSQL une place libre un peu supérieure à la taille des bases, jusqu'à l'étape 8 : la commande la contrôle avant de commencer et refuse sinon (un disque plein arrêterait la base).
 
 1. **Si la nouvelle version est la cause** : publier d'abord l'ancienne (`versions.sh retour`, `pr`, fusion, `git pull`, `publier`, § 12), **sans** Deploy. Règle générale : la version publiée ne doit jamais être plus ancienne que celle qui tournait au moment de la sauvegarde ; plus récente, elle applique ses migrations au démarrage.
-2. **Instantané netcup**, puis raccourcis pour la suite (à garder dans la même session SSH ; recette : terminer le motif par `-test`) :
+2. **Instantané netcup, obligatoire** : c'est le seul retour possible pour les fichiers (étape 5). Puis raccourcis pour la suite (à garder dans la même session SSH ; recette : terminer le motif par `-test`) :
    ```bash
-   P=$(docker ps -a --filter label=com.docker.compose.service=api --format '{{.Image}} {{.Label "com.docker.compose.project"}}' | awk '$1 == "wisal-backend:dokploy" { print $2 }')
+   P=$(for i in $(docker ps -aq --filter label=com.docker.compose.service=api); do docker inspect -f '{{.Config.Image}} {{index .Config.Labels "com.docker.compose.project"}}' "$i"; done | awk '$1 == "wisal-backend:dokploy" { print $2 }')
    c() { docker ps -aq --filter "label=com.docker.compose.project=$P" --filter "label=com.docker.compose.service=$1"; }
    echo "$P"; docker exec "$(c sauvegarde)" wisal-restauration liste      # une ligne pour P, puis les photographies
    ```
@@ -790,30 +791,33 @@ Prévoir sur le disque une place libre égale à la taille des bases, jusqu'à l
    ```bash
    docker exec -it "$(c sauvegarde)" wisal-restauration bases --photographie IDENTIFIANT
    ```
-   La commande refuse si un service est encore connecté, ou si la photographie est incomplète. Restaurer `wisal` et `openfga` **toujours ensemble** : comptes et droits doivent être de la même date. `umami` garde son propre rôle propriétaire (sans quoi l'écran Statistiques serait vide) ; une photographie d'avant le 22/12/2026 ne la contient pas, elle est alors laissée telle quelle.
+   La commande refuse si un service est encore connecté, ou si la photographie est incomplète. `wisal` et `openfga` se restaurent **ensemble** : comptes et droits doivent être de la même date ; la commande refuse l'une sans l'autre, sauf `--separement`. Si un service se reconnecte en route, elle le nomme et attend une minute qu'on l'arrête ; si une écriture est arrivée pendant ce temps, elle le signale (« ATTENTION »), et la donnée se trouve dans la base `*_avant_*`. `umami` garde son propre rôle propriétaire (sans quoi l'écran Statistiques serait vide) ; une photographie d'avant le 22/12/2026 ne la contient pas, elle est alors laissée telle quelle.
    Puis relancer la préparation de la base d'audience (rôle, mot de passe, accès fermés ; sans danger si tout est déjà en place), et vider Redis, dont les tâches en attente datent d'après la sauvegarde (planifications recréées au démarrage du worker ; les sessions sont dans la base, personne n'est déconnecté de ce fait) :
    ```bash
    docker start -a $(c umami-init)                                                # attendu : « base umami prête »
    docker exec "$(c redis)" sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli flushall'   # attendu : OK
    ```
-5. **Fichiers**, seulement s'ils sont perdus ou abîmés, ou si la base revient en arrière (sinon des annonces peuvent citer des photos absentes, et l'inverse). Le dépôt est monté en lecture seule, le volume en écriture ; ce qui a été ajouté depuis la photographie est retiré. Ne pas le faire à l'heure de la sauvegarde (03:30 UTC). Le mot de passe est repris du conteneur, sans s'afficher :
+5. **Fichiers**, seulement s'ils sont perdus ou abîmés, ou si la base revient en arrière (sinon des annonces peuvent citer des photos absentes, et l'inverse). Le dépôt est monté en lecture seule, le volume en écriture ; ce qui a été ajouté depuis la photographie est retiré. **Effacés définitivement**, sans copie : les fichiers ajoutés depuis, les vignettes et le dossier `quarantaine/`. Le volume des sauvegardes est monté aussi : il porte le verrou commun, qui empêche une sauvegarde de photographier des fichiers à moitié rétablis, et le journal. Le mot de passe est repris du conteneur, sans s'afficher :
    ```bash
    VOL=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/donnees/storage"}}{{.Name}}{{end}}{{end}}' "$(c sauvegarde)")
    DEPOT=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/externe"}}{{.Source}}{{end}}{{end}}' "$(c sauvegarde)")
-   IMG=$(docker inspect -f '{{.Config.Image}}' "$(c sauvegarde)"); echo "$VOL $DEPOT $IMG"      # trois valeurs non vides
+   VOLS=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/sauvegardes"}}{{.Name}}{{end}}{{end}}' "$(c sauvegarde)")
+   IMG=$(docker inspect -f '{{.Config.Image}}' "$(c sauvegarde)"); echo "$VOL $DEPOT $VOLS $IMG"      # quatre valeurs non vides
    BACKUP_RESTIC_PASSWORD=$(docker exec "$(c sauvegarde)" printenv BACKUP_RESTIC_PASSWORD) \
-     docker run --rm -it --user 0:0 -e BACKUP_RESTIC_PASSWORD -v "$VOL":/donnees/storage -v "$DEPOT":/externe:ro \
+     docker run --rm -it --user 0:0 -e BACKUP_RESTIC_PASSWORD -v "$VOL":/donnees/storage -v "$DEPOT":/externe:ro -v "$VOLS":/sauvegardes \
      --entrypoint wisal-restauration "$IMG" fichiers --photographie IDENTIFIANT
    ```
 6. **Contrôle avant redémarrage** : le nombre de tables et de lignes de chaque base est affiché à l'étape 4 et dans `/sauvegardes/journal.log`.
 7. **Redémarrer** : Dokploy → Compose `wisal` → **Deploy** (il démarre `openfga`, puis `api`, `worker` et `umami` dans le bon ordre, et applique les migrations de la version publiée). Puis `wisal-admin` et `wisal-front` si leur version a changé. Recréer les vignettes, non sauvegardées, si l'étape 5 a été faite : terminal du service `api` → `node dist/scripts/stockage-reprise.js --appliquer`. Vérifications J0 n° 1, 2, 3, 10 et 13 ; ouvrir une cession privée et l'écran Statistiques ; nombre d'annonces et de comptes cohérent avec la date choisie.
-8. **Quand tout est vérifié** : `docker exec -it "$(c sauvegarde)" wisal-restauration purger`. Les bases d'avant (`wisal_avant_…`) contiennent des données personnelles et prennent de la place : ne pas les garder. Puis `wisal-sauvegarde`.
+8. **Quand tout est vérifié** : `docker exec -it "$(c sauvegarde)" wisal-restauration purger`. Les bases d'avant (`wisal_avant_…`) contiennent des données personnelles et prennent de la place : ne pas les garder. La même commande retire les copies de travail laissées par une opération interrompue (`…_restauration`, `…_essai`). Puis `wisal-sauvegarde`.
+
+**Mauvaise photographie, ou restauration regrettée** (avant `purger`) : arrêter les services comme à l'étape 3, puis `docker exec -it "$(c sauvegarde)" wisal-restauration revenir` (taper `REVENIR`). Les bases d'avant la dernière restauration reprennent leur place, toutes ensemble ; celles qui sont retirées restent sous le nom `*_annulee_*` jusqu'à `purger`. Continuer à l'étape 4 (umami-init, Redis), puis à l'étape 7. Les **fichiers** ne reviennent pas : pour eux, l'instantané netcup de l'étape 2.
 
 **Copie S3** au lieu du Storage Space : ajouter `--depot s3` à `liste` et `bases` ; pour les fichiers, ajouter aussi à `docker run` les variables `-e BACKUP_S3_ENDPOINT -e BACKUP_S3_BUCKET -e BACKUP_S3_PREFIX -e BACKUP_S3_ACCESS_KEY -e BACKUP_S3_SECRET_KEY` (exportées avant dans la session).
 
 **Un seul fichier perdu** : dans le conteneur `sauvegarde`, `export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"; restic -r /externe/wisal-restic --no-lock restore latest --target /sauvegardes/extrait --include /donnees/storage/private/…`, le recopier avec `docker cp`, puis supprimer `/sauvegardes/extrait`.
 
-**Test mensuel, sans toucher à la production** : `docker exec "$(c sauvegarde)" wisal-restauration essai` restaure les trois bases dans des bases temporaires, compare le nombre de lignes de chaque table avec la production, affiche la durée, puis efface tout. Aucun service à arrêter. Noter la date et la durée.
+**Test mensuel, sans toucher à la production** : `docker exec "$(c sauvegarde)" wisal-restauration essai` restaure les trois bases dans des bases temporaires, compare le nombre de lignes de chaque table avec la production, affiche la durée, puis efface tout. Aucun service à arrêter ; la place libre est contrôlée avant. Noter la date et la durée.
 
 **Répétition du 23/12/2026** (poste de développement, PostgreSQL 16.16 et restic 0.18.1, noms réels des bases) : base `wisal` créée par les 59 vraies migrations jusqu'à `0058`, PostGIS et 134 clés étrangères compris, 40 000 comptes, 200 000 lignes de journal ; vraie base OpenFGA 1.18.1 ; base `umami` avec son rôle, 150 000 visites. Sauvegarde, migration `0059`, comptes modifiés, droit supprimé, visites effacées, puis restauration des trois bases : **148 s** sur un poste très chargé, comptes identiques octet par octet, droits relus par OpenFGA, statistiques lisibles par le rôle `umami`, migration `0059` rejouée sans erreur. Les commandes `docker` de ce paragraphe et la durée réelle sur le serveur restent à vérifier (§ 16).
 
@@ -881,7 +885,7 @@ L'appel ne transmet aucune donnée de Wisal. S'il échoue, la sauvegarde reste v
 | droits | même adresse, état `checks.outbox_echecs` | ni `a_traiter` ni `ko` (alerte après 5 minutes) |
 | antivirus | port de ClamAV, `clamav:3310` | connexion acceptée (alerte après 10 minutes : ClamAV charge ses signatures pendant 5 minutes au démarrage) |
 
-**worker rouge** : le worker ne s'est pas déclaré actif depuis 3 minutes (e-mails, codes de connexion, tâches planifiées). Il se relance seul après 15 minutes de blocage ; sinon Logs puis *Restart* du service `worker`. **droits rouge** : un droit d'accès n'a pas pu être appliqué après plusieurs essais ; terminal du service `api` → `node dist/scripts/outbox.js lister`, puis `rejouer` ou `acquitter`. Un seul e-mail par incident, la sonde redevient verte une fois la liste traitée. **antivirus rouge** : tous les dépôts de documents sont refusés. Avec une API antérieure au 23/12/2026, qui n'expose pas les deux premiers états, ces sondes restent vertes : elles ne disent alors rien du worker.
+**worker rouge** : le worker ne s'est pas déclaré actif depuis 3 minutes (e-mails, codes de connexion, tâches planifiées). Il se relance seul après 15 minutes de blocage ; sinon Logs puis *Restart* du service `worker`. **droits rouge** : un droit d'accès n'a pas pu être appliqué après plusieurs essais ; terminal du service `api` → `node dist/scripts/outbox.js lister`, puis `rejouer` ou `acquitter`. Un seul e-mail par incident, la sonde redevient verte une fois la liste traitée. **antivirus rouge** : tous les dépôts de documents sont refusés. Avec une API antérieure au 23/12/2026, qui n'expose pas les deux premiers états, ces sondes restent vertes : elles ne disent alors rien du worker. **À faire, noté le 23/12/2026** : une fois en ligne l'API qui expose ces deux états (lot B3), remplacer leurs conditions `!=` par `== ok` dans `config.yaml` et `tests/verifier-config.py`. La sonde `antivirus` vérifie que ClamAV accepte une connexion, pas qu'il analyse un fichier.
 
 Lecture : **api rouge et api-interne verte** = problème de Traefik, de DNS ou de certificat ; **les deux rouges** = l'API elle-même (Dokploy → Compose → *Logs* du service `api`). **api-pret rouge seule** (22/12/2026) : l'API répond mais une dépendance manque ; la sonde ne dit pas laquelle (réponse volontairement sans détail sensible) : `https://api.wisal.ma/health/ready` (navigateur, ou `wisal-doctor` qui cite les vérifications en échec) répond `{"status":"degraded","checks":{"database":"ok|ko","redis":"ok|ko","outbox":"ok|ko|en_retard"}}`. `outbox: en_retard` = un message de droits OpenFGA attend depuis plus de `HEALTH_OUTBOX_MAX_LAG_S` secondes (300 par défaut) : **worker arrêté** ou OpenFGA injoignable (Logs des services `worker` et `openfga`). Si Redis est en panne, l'API continue de servir la lecture publique (limites de tentatives suspendues et journalisées), mais refuse la connexion et les codes de vérification en 503 (décision du 22/12/2026, `wisal-backend/docs/00-decisions.md`). En recette, les mêmes sondes visent `test.`, `api-test.`, `admin-test.` et `media-test.wisal.ma` (adresses de `dokploy/recette/env.exemple`). Le seuil de 10 jours sur le certificat laisse le temps d'agir : Traefik renouvelle 30 jours avant l'échéance.
 
@@ -968,7 +972,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 
 16. Mesure d'audience : les services `umami-init` (base `umami`) puis `umami-admin` (mot de passe administrateur) se terminent en « exited (0) » ; `umami` est « healthy » ; `https://stats.wisal.ma` demande la connexion Cloudflare Access ; `https://stats.wisal.ma/api/send` répond 403 ou la page Access ; l'écran Statistiques de l'admin affiche des chiffres après une visite du site (non testé ici : image Umami non téléchargeable dans l'environnement de développement).
 
-17. Restauration (§ 13.4) : la suite complète en **recette**, commandes `docker` comprises, avec la durée ; `wisal-restauration essai` en production ; droits du Storage Space pour la lecture par root (étape 5 : un partage NFS avec *root squash* peut refuser ; copier alors d'abord le dossier `wisal-restic` sur le serveur, avec l'utilisateur 1000).
+17. Contrôle de la place libre par la restauration (lu par PostgreSQL avec `df`). Restauration (§ 13.4) : la suite complète en **recette**, commandes `docker` comprises, avec la durée ; `wisal-restauration essai` en production ; droits du Storage Space pour la lecture par root (étape 5 : un partage NFS avec *root squash* peut refuser ; copier alors d'abord le dossier `wisal-restic` sur le serveur, avec l'utilisateur 1000).
 18. `preparer-api.sh` (§ 11.1) en recette : construction, migration, image gardée, `--revenir` ; lecture de `/etc/dokploy/compose/…` et de son `.env` par l'utilisateur `wisal` (sinon `sudo`) ; une migration volontairement fausse doit laisser l'ancienne API en ligne.
 19. Sonde du worker : `healthy` en moins de 2 minutes après un Deploy ; `docker exec … ls -l /tmp/worker-sante` montre une heure récente ; `docker stop` du worker dure moins de 35 s et finit sans arrêt forcé.
 20. Sondes `worker`, `droits` et `antivirus` vertes, et contrôle externe des sauvegardes (§ 13.9) au vert après la première nuit, puis en alerte si l'on suspend la sauvegarde un jour.
