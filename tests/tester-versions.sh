@@ -7,7 +7,7 @@
 # incomplète ou remplacée par le statut d'un autre service, d'un SHA invalide ; tout ou rien (aucune branche touchée
 # quand un contrôle échoue) ; recette séparée. Avec jq (CI), les filtres --jq du script sont appliqués à du vrai JSON.
 # Usage : bash tests/tester-versions.sh   → VERSIONS_TEST_OK
-# shellcheck disable=SC2319  # « [[ condition ]]; verifier $? » : code de la condition voulu
+# shellcheck disable=SC2319,SC2059  # SC2059 : SQL des essais écrit avec \n ; « [[ condition ]]; verifier $? » : code de la condition voulu
 set -uo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
 SOURCE="$(cd "$ICI/.." && pwd)"
@@ -242,7 +242,9 @@ case "$1 $2" in
     esac ;;
   "image inspect") if [[ "$3" == -f ]]; then id_de "$5"; else [[ -n "$(id_de "$3")" ]]; fi ;;
   "tag "*) i="$(id_de "$2")"; echo "$3 ${i:-$2}" >>"$F/images" ;;
-  "run --rm") cd "$F/m_$(id_de "$7")" && shift 5 && if [[ "$1" == ls ]]; then ls; else cat "${3#drizzle/}"; fi ;;
+  "run --rm")
+    [[ -f "$F/panne" && "$*" =~ $(cat "$F/panne") ]] && { echo "docker: Error response from daemon" >&2; exit 125; }
+    cd "$F/m_$(id_de "$7")" && shift 5 && if [[ "$1" == ls ]]; then ls; else cat "${3#drizzle/}"; fi ;;
   "compose -p")
     case " $* " in
       *" build api "*) [[ -f "$F/construction_ko" ]] && exit 1; echo "wisal-backend:dokploy $(cat "$F/construite")" >>"$F/images" ;;
@@ -269,6 +271,24 @@ verifier $? "préparer : construction en échec → aucune migration"; rm -f "$P
 prep risquee; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q 'DROP COLUMN' "$TMP/prep" && ! grep -q migrate.js "$P/journal"
 verifier $? "préparer : migration qui retire une colonne refusée tant qu'elle n'est pas déclarée vérifiée"
 prep risquee --migrations-verifiees && grep -q migrate.js "$P/journal"; verifier $? "préparer --migrations-verifiees : acceptée"
+# Lecture impossible d'une image : jamais prise pour « aucune migration nouvelle » ni pour « aucun risque »
+arrete() { # $1 texte attendu, $2 intitulé (après prep)
+  local code=$?; [[ $code == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -qF "$1" "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "$2"
+}
+echo 'dokploy drizzle$' >"$P/panne"; prep risquee; arrete "illisible" "préparer : liste des migrations de la nouvelle image illisible → arrêt"
+echo 'precedente drizzle$' >"$P/panne"; prep nouvelle; arrete "illisible" "préparer : liste des migrations de l'image en service illisible → arrêt"
+echo 'drizzle/0002_b.sql$' >"$P/panne"; prep risquee; arrete "0002_b.sql illisible" "préparer : fichier d'une migration illisible → arrêt"
+prep risquee --migrations-verifiees; arrete "0002_b.sql illisible" "préparer --migrations-verifiees : fichier illisible → arrêt aussi"; rm -f "$P/panne"
+mkdir -p "$P/m_vide"; prep vide; arrete "illisible" "préparer : nouvelle image sans aucune migration → arrêt"
+essai_sql() { # $1 SQL, $2 intitulé : la migration doit être refusée
+  mkdir -p "$P/m_sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; printf "$1" >"$P/m_sql/0002_b.sql"; prep sql; arrete "0002_b.sql retire" "préparer : $2 → refus"
+}
+essai_sql 'ALTER TABLE "users" DROP\nCOLUMN "nom";\n' "DROP et COLUMN sur deux lignes"
+essai_sql 'ALTER TABLE "users" DROP\r\n\t COLUMN "nom";\n' "DROP et COLUMN séparés par une fin de ligne Windows et une tabulation"
+essai_sql 'ALTER TABLE "users" DROP -- ancien nom\n  COLUMN "nom";\n' "DROP et COLUMN séparés par un commentaire"
+essai_sql 'ALTER TABLE "users" ALTER COLUMN "age"\n TYPE text;\n' "changement de type sans SET DATA"
+essai_sql 'ALTER TABLE "users" ADD COLUMN "a" text\n NOT NULL;\n' "colonne obligatoire sans valeur par défaut"
+printf '' >"$P/m_sql/0002_b.sql"; prep sql; arrete "0002_b.sql illisible" "préparer : fichier de migration vide → arrêt"
 prep ancienne && grep -q API_INCHANGEE "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "préparer : version déjà en service, rien à faire"
 prep nouvelle --revenir; [[ $? == 1 ]] && grep -q 'aucune image gardée' "$TMP/prep"; verifier $? "revenir sans image gardée : refus"
 printf 'wisal-backend:precedente ancienne\nwisal-backend:dokploy nouvelle\n' >"$P/images"; : >"$P/journal"

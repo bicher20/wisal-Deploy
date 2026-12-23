@@ -61,16 +61,28 @@ if [[ "$(docker image inspect -f '{{.Id}}' "$IMAGE")" == "$ancienne" ]]; then
   echo "La version publiée est déjà celle qui tourne : rien à préparer."; echo "API_INCHANGEE"; exit 0
 fi
 
-# Migrations nouvelles : lues dans les deux images, sans réseau
-lire_image() { docker run --rm --network none --entrypoint "$2" "$1" "${@:3}"; }
-liste() { lire_image "$1" ls drizzle | tr -d '\r' | grep '\.sql$' | sort || true; }
-nouvelles="$(comm -13 <(liste "$GARDEE") <(liste "$IMAGE"))"
+# Migrations nouvelles : lues dans les deux images, sans réseau. Une lecture en échec ou vide arrête tout : elle ne doit
+# jamais passer pour « rien de nouveau » ou « aucun risque ».
+lire_image() { docker run --rm --network none --entrypoint "$2" "$1" "${@:3}" | tr -d '\r'; }
+liste() { local noms; noms="$(lire_image "$1" ls drizzle)" && grep '\.sql$' <<<"$noms" | sort; }
+anciennes="$(liste "$GARDEE")" || annuler "liste des migrations de l'image en service illisible"
+toutes="$(liste "$IMAGE")" || annuler "liste des migrations de la nouvelle image illisible"
+nouvelles="$(comm -13 <(printf '%s\n' "$anciennes") <(printf '%s\n' "$toutes"))"
+# Une instruction par ligne, espaces réduits : « DROP » et « COLUMN » peuvent être sur deux lignes ou séparés par un
+# commentaire. Le texte est lu avec puis sans ses commentaires : dans le doute, le script s'arrête.
+instructions() { { printf '%s\n' "$1"; echo ';'; printf '%s\n' "$1" | sed -e 's/--.*//' -e 's,/\*[^*]*\*/, ,g'; } | tr -s '[:space:]' ' ' | tr ';' '\n'; }
+RISQUES='drop +(table|column|type|schema|materialized|view|")|rename +(to|column|value|")|set +not +null|set +data +type|alter +column +[^ ]+ +type|truncate '
 if [[ -n "$nouvelles" ]]; then
   echo "Migrations à appliquer :"; printf '  %s\n' "$nouvelles"
   for m in $nouvelles; do
-    risque="$(lire_image "$IMAGE" cat "drizzle/$m" | grep -iE 'drop +(table|column|type|schema|view)|rename +(to|column|value)|set +not +null|set +data +type|truncate ' || true)"
+    sql="$(lire_image "$IMAGE" cat "drizzle/$m")" || annuler "migration $m illisible"
+    [[ -n "${sql//[[:space:]]/}" ]] || annuler "migration $m illisible (vide)"
+    lignes="$(instructions "$sql")"
+    risque="$(grep -iE "$RISQUES" <<<"$lignes" || true)"
+    # Colonne obligatoire sans valeur par défaut : l'ancienne API, qui ne la connaît pas, ne pourrait plus rien ajouter
+    risque="$risque$(grep -iE 'add +column.* not +null' <<<"$lignes" | grep -viE ' default ' || true)"
     if [[ -n "$risque" && $VERIFIEES == 0 ]]; then
-      printf '%s\n' "$risque" | head -n 5 | cut -c1-200
+      cut -c1-200 <<<"$risque" | sed -n '1,5p'
       annuler "$m retire, renomme ou durcit quelque chose que l'ancienne API utilise peut-être : lire sa PR (sauvegarde, puis --migrations-verifiees ou Deploy direct)"
     fi
   done
