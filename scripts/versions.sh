@@ -84,8 +84,9 @@ trois() {
 }
 # Refuse un dossier dont le fichier de versions est antérieur à celui de main : la PR ramènerait en arrière, sans que
 # personne ne l'ait demandé, les versions publiées entre-temps.
+clone_partiel() { [[ "$(git -C "$RACINE" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && erreur "ce dossier ne contient qu'une partie de l'historique : git fetch --unshallow, puis recommencer"; return 0; }
 exiger_a_jour() {
-  local base; base="$(git -C "$RACINE" merge-base HEAD origin/main 2>/dev/null)" || { erreur "ce dossier n'a pas d'historique commun avec main de wisal-deploy"; exit 1; }
+  local base; base="$(git -C "$RACINE" merge-base HEAD origin/main 2>/dev/null)" || { erreur "ce dossier n'a pas d'historique commun avec main de wisal-deploy"; clone_partiel; exit 1; }
   git -C "$RACINE" diff --quiet "$base" origin/main -- "$FICHIER_NOM" && return 0
   erreur "ce dossier est en retard : $FICHIER_NOM a changé sur main depuis votre dernier « git pull »"
   if git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM"; then erreur "faire : git pull, puis recommencer"
@@ -323,7 +324,7 @@ cmd_retour() {
       if [[ "$etat" != "$actuelles" ]]; then cible="$c"; break; fi
       dernier="$c"
     done
-    [[ -n "$cible" ]] || { erreur "aucun état précédent de $FICHIER_NOM dans l'historique"; exit 1; }
+    [[ -n "$cible" ]] || { erreur "aucun état précédent de $FICHIER_NOM dans l'historique"; clone_partiel; exit 1; }
     if [[ -n "$dernier" && "$(git -C "$RACINE" log -1 --format=%s "$dernier")" == "Retour arrière"* ]]; then
       erreur "les versions actuelles viennent déjà d'un retour arrière : un second « retour » remettrait la version que vous avez retirée"
       echo "Choisir l'état voulu, puis : bash scripts/versions.sh retour$(option_env) COMMIT"
@@ -338,7 +339,7 @@ cmd_retour() {
       exit 1
     fi
   fi
-  git -C "$RACINE" cat-file -e "$cible:$FICHIER_NOM" 2>/dev/null || { erreur "$FICHIER_NOM absent du commit $cible"; exit 1; }
+  git -C "$RACINE" cat-file -e "$cible:$FICHIER_NOM" 2>/dev/null || { erreur "$FICHIER_NOM absent du commit $cible"; clone_partiel; exit 1; }
   etat="$(trois "$cible")"
   [[ -n "$etat" ]] || { erreur "$FICHIER_NOM du commit $cible ne contient pas trois commits complets"; exit 1; }
   if [[ "$etat" == "$actuelles" ]]; then echo "Les versions sont déjà celles de ${cible:0:12} : rien à faire."; return 0; fi

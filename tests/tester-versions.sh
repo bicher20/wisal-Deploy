@@ -220,6 +220,8 @@ verifier $? "retour : branche reculée (déplacement forcé) puis Deploy"
 cp "$D/versions.env" "$TMP/avant"; V retour >"$TMP/ret2" 2>&1; code=$?
 [[ $code == 1 ]] && cmp -s "$TMP/avant" "$D/versions.env" && grep -q "déjà d'un retour arrière" "$TMP/ret2" && grep -q "backend ${A2:0:12}" "$TMP/ret2" && grep -q "backend $(sha 0 | cut -c1-12)" "$TMP/ret2"
 verifier $? "deux retours de suite : la version retirée n'est pas remise, les états possibles sont listés (E5)"
+git clone -q --depth 1 -b main "file://$TMP/origine.git" "$TMP/partiel" 2>/dev/null; (cd "$TMP/partiel" && bash scripts/versions.sh retour) >"$TMP/ret3" 2>&1; code=$?
+[[ $code == 1 ]] && grep -q 'git fetch --unshallow' "$TMP/ret3"; verifier $? "retour dans un clone partiel : refus avec la commande qui complète l'historique (N5)"
 premier=$(git -C "$D" rev-list --max-parents=0 HEAD)  # pas « log --reverse » : ordre incertain entre commits de la même seconde
 V retour "$premier" >/dev/null 2>&1 && grep -qx "WISAL_BACKEND_VERSION=$(sha 0)" "$D/versions.env"; verifier $? "retour COMMIT : état d'un commit précis de wisal-deploy"
 touch "$E/refus_pr"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "$E/refus_pr"
@@ -306,6 +308,7 @@ essai_sql() { # $1 SQL, $2 intitulé : la migration doit être refusée
 accepte_sql() { # $1 SQL, $2 intitulé : la migration est sans effet sur l'ancienne API
   mkdir -p "$P/m_sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; printf -- "$1" >"$P/m_sql/0002_b.sql"; prep sql && grep -q migrate.js "$P/journal"; verifier $? "préparer : $2 → accepté"
 }
+cas_sql() {
 essai_sql 'ALTER TABLE "users" DROP\nCOLUMN "nom";\n' "DROP et COLUMN sur deux lignes"
 essai_sql 'ALTER TABLE "users" DROP\r\n\t COLUMN "nom";\n' "DROP et COLUMN séparés par une fin de ligne Windows et une tabulation"
 essai_sql 'ALTER TABLE "users" DROP -- ancien nom\n  COLUMN "nom";\n' "DROP et COLUMN séparés par un commentaire"
@@ -329,8 +332,33 @@ essai_sql "CREATE TYPE t AS ENUM ('a; b" "texte non terminé"
 essai_sql 'ALTER TABLE "users" ADD CONSTRAINT "f" FOREIGN KEY ("ancienne") REFERENCES "b"("id");' "clé étrangère sur une colonne existante"
 accepte_sql 'CREATE TYPE "t" AS ENUM('"'a;b', 'drop table'"');--> statement-breakpoint\nCREATE TABLE "n" (\n"id" uuid PRIMARY KEY, "x" text NOT NULL, CONSTRAINT "c" CHECK (x > 0));\nALTER TABLE "n" ADD CONSTRAINT "f" FOREIGN KEY ("x") REFERENCES "public"."users"("id");\nCREATE UNIQUE INDEX "u" ON "n" USING btree ("x");' "table neuve avec ses contraintes et son index unique"
 accepte_sql '-- DROP TABLE users;\n/* UPDATE users; */ ALTER TABLE "users" ADD COLUMN "a" uuid;\nALTER TABLE "users" ADD COLUMN "b" integer DEFAULT 0 NOT NULL, ADD COLUMN c numeric(10,2);\nALTER TABLE "users" ADD CONSTRAINT "f" FOREIGN KEY ("a") REFERENCES "b"("id");\nCREATE INDEX "i" ON "users" USING gin ("b");\nALTER TYPE "public"."t" ADD VALUE '"'x' BEFORE 'y'"';' "colonnes facultatives, index simple, valeur d'énumération, commentaires"
+essai_sql 'ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT NULL::text;' "obligatoire, défaut NULL::text"
+essai_sql 'ALTER TABLE users ADD COLUMN b text DEFAULT (NULL) NOT NULL;' "obligatoire, défaut (NULL)"
+essai_sql 'ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT CAST(NULL AS text);' "obligatoire, défaut CAST(NULL AS text)"
+essai_sql 'ALTER TABLE users ADD COLUMN b type_maison;' "type maison, qui peut interdire le vide"
+essai_sql 'CREATE TABLE t (a) AS SELECT f();' "CREATE TABLE … AS"
+# shellcheck disable=SC2016  # texte SQL
+essai_sql 'CREATE INDEX i$b$ ON t(x); DROP TABLE users; CREATE INDEX j$b$ ON t(x);' "« $ » dans un nom, qui cacherait un DROP"
+accepte_sql 'CREATE TYPE "e" AS ENUM('"'nul'"');\nALTER TABLE users ADD COLUMN a "public"."e";\nALTER TABLE users ADD COLUMN b varchar(20), ADD COLUMN c timestamp with time zone, ADD COLUMN d text[], ADD COLUMN f type_maison DEFAULT 1 NOT NULL;\nCREATE TABLE t (a text DEFAULT CAST(NULL AS text), b int GENERATED ALWAYS AS (1) STORED);' "types courants, énumération de la même migration, table avec « as » dans ses colonnes"
+}
+cas_sql
+# Ubuntu, donc le serveur, a mawk pour awk habituel : mêmes cas avec lui
+if command -v mawk >/dev/null 2>&1; then
+  echo "Analyse SQL avec mawk"
+  mkdir -p "$P/mawk"; ln -s "$(command -v mawk)" "$P/mawk/awk"; ANCIEN_PATH="$PATH"; PATH="$P/mawk:$PATH"
+  cas_sql
+  PATH="$ANCIEN_PATH"
+else
+  echo "      mawk absent : analyse jouée avec $(awk --version 2>/dev/null | head -n 1) seulement"
+  [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; verifier $? "mawk présent sur la machine GitHub"
+fi
 cp "$P/m_nouvelle/"* "$P/m_sql/"; echo 'create table a(b int);' >"$P/m_sql/0001_a.sql"; prep sql; arrete "0001_a.sql" "préparer : migration déjà appliquée dont le contenu a changé → refus"
 printf '' >"$P/m_sql/0002_b.sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; prep sql; arrete "0002_b.sql illisible" "préparer : fichier de migration vide → arrêt"
+# N1 : B tourne et va bien, A est gardée ; relancer sans nouveauté, ou échouer, ne doit pas perdre A
+prep1() { echo "$1" >"$P/construite"; echo nouvelle >"$P/tourne"; printf 'wisal-backend:precedente bonne\nwisal-backend:dokploy nouvelle\n' >"$P/images"; : >"$P/journal"; FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" >"$TMP/prep" 2>&1; }
+prep1 nouvelle && grep -q API_INCHANGEE "$TMP/prep" && [[ "$(image wisal-backend:precedente)" == bonne ]]; verifier $? "relancer sans nouveauté : l'image gardée n'est pas remplacée (N1)"
+prep1 risquee; [[ $? == 1 && "$(image wisal-backend:precedente)" == bonne && "$(image wisal-backend:dokploy)" == nouvelle ]]; verifier $? "préparation refusée : l'image gardée n'est pas remplacée"
+rm -f "$P/tourne"
 prep ancienne && grep -q API_INCHANGEE "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "préparer : version déjà en service, rien à faire"
 # E1 : B (en panne) tourne, A est gardée ; préparer le correctif C ne doit pas remplacer A par B
 echo en_panne >"$P/tourne"; echo unhealthy >"$P/sante"; mkdir -p "$P/m_en_panne"; cp "$P/m_ancienne/"* "$P/m_en_panne/"
