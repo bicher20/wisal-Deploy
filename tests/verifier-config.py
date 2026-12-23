@@ -347,6 +347,20 @@ for origine, w in (("dokploy", svc["worker"]), ("secours-caddy", secours["worker
 for n in ("clamav", "api", "worker", "sauvegarde"):
     limites = ((svc[n].get("deploy") or {}).get("resources") or {}).get("limits") or {}
     verifier(0 < float(limites.get("cpus") or 0) <= 4, f"{n} : limite de processeur ({limites.get('cpus')})")
+
+
+def en_mo(valeur):
+    """« 1G », « 768M » ou des octets (docker compose config) → Mo."""
+    m = re.fullmatch(r"(\d+)([MG]?)", str(valeur or "0"))
+    return int(m.group(1)) * {"M": 1, "G": 1024}[m.group(2)] if m and m.group(2) else int(valeur or 0) // (1024 * 1024)
+
+
+memoires = {n: en_mo((((s.get("deploy") or {}).get("resources") or {}).get("limits") or {}).get("memory")) for n, s in svc.items() if n not in PONCTUELS}
+verifier(all(memoires.values()), "mémoire bornée pour chaque service permanent" + ("" if all(memoires.values()) else f" ({memoires})"))
+verifier(memoires["api"] == 1024 and en_mo(secours["api"]["deploy"]["resources"]["limits"]["memory"]) == 1024,
+         "api : 1 Go (dokploy et secours-caddy), la taille que l'API partage entre PDF, vidéos et images")
+total_memoire = sum(memoires.values()) + 768 + 512  # site et admin : plafonds saisis dans Dokploy (guide § 7.3)
+verifier(total_memoire <= 12 * 1024, f"mémoire : {total_memoire} Mo de plafonds en production, Photon compris (au plus 12 Go sur 16)")
 EPINGLEE = re.compile(r"@sha256:[0-9a-f]{64}$")
 for origine, services_ in (("dokploy", svc), ("secours-caddy", secours)):
     libres = sorted(n for n, s in services_.items() if not s.get("build") and not EPINGLEE.search(s["image"])

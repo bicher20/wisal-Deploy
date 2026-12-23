@@ -185,7 +185,9 @@ services:
       clamav: { condition: service_started }
     deploy:
       resources:
-        limits: { memory: 768M }
+        # 1 Go (23/12/2026) : l'API répartit elle-même cette mémoire entre PDF, vidéos et images (MEMOIRE_MO dans wisal-backend).
+        # Ne jamais la réduire sans réduire d'abord ces bornes : l'API entière serait tuée. Budget du serveur : docs/09 § 14.5
+        limits: { memory: 1G }
     logging: *logging
 
   # Géocodage (recherche d'adresse) : Photon auto-hébergé sur les données OpenStreetMap du Maroc.

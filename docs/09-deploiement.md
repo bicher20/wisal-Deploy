@@ -918,6 +918,27 @@ Toutes les images externes (PostGIS, Redis, OpenFGA, ClamAV, Caddy, PostgreSQL, 
 
 Limites de processeur (8 cœurs) : `api` 3, `worker` 2, `clamav` 2, `sauvegarde` 2. À ajuster après mesure (`docker stats`).
 
+**Mémoire** (décision du 23/12/2026 : l'API passe de 768 Mo à **1 Go**, pour accepter les vidéos 4K et ne plus faire attendre une photo pendant une conversion). Plafonds, en Mo :
+
+| Service | Plafond | Service | Plafond |
+|---|---:|---|---:|
+| clamav | 3072 | umami | 512 |
+| postgres | 1536 | sauvegarde | 512 |
+| **api** | **1024** | redis | 384 |
+| wisal-front | 768 | statique | 128 |
+| openfga | 512 | supervision | 128 |
+| worker | 512 | wisal-admin | 512 |
+
+| Situation | Somme des plafonds | Sur 16 Go (16 384 Mo) |
+|---|---:|---|
+| Production | **9 600** | reste environ 6,7 Go pour le système, Dokploy et les constructions |
+| Production + Photon (2 Go) | 11 648 | reste environ 4,7 Go |
+| Production + recette | 19 200 | dépasse de 2,8 Go (c'était déjà 18 688 avant ce changement) |
+
+Un plafond n'est pas une réservation : la production et la recette tiennent ensemble tant que tous les services n'atteignent pas le leur en même temps, et l'usage courant de la recette est estimé à 5 Go. Les 256 Mo de plus ne servent que pendant un envoi. La recette garde la même valeur que la production, car c'est le même code qui répartit cette mémoire. Règles : arrêter la recette hors des séances de test ; ne pas y laisser Photon ; pas de construction ni de CI sur le serveur (plafond du runner : 6 Go) pendant un essai de charge. Le fichier d'échange de 4 Go amortit un pic, il ne remplace pas ces règles. À mesurer sur le serveur (§ 16, n° 8).
+
+L'ordre compte : ce Compose à 1 Go doit être en service **avant ou en même temps** que l'API qui utilise les nouvelles bornes. Le même Deploy fait les deux. Pour un retour du Compose à 768 Mo, revenir d'abord à une API qui a les anciennes bornes.
+
 ## 15. Carte de secours et Photon (facultatif, par l'intégrateur)
 
 Tant que les clés Google sont dans le quota gratuit, ces deux briques peuvent attendre.
@@ -936,7 +957,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 5. La sauvegarde atteint le bucket S3 (fournisseur réel) ou le Storage Space (droits NFS : l'utilisateur 1000 doit pouvoir écrire ; sinon `chown 1000:1000` sur la racine du partage). L'image `sauvegarde` télécharge restic depuis GitHub à la construction (empreinte vérifiée) : construction non testée ici faute de démon Docker.
 6. Dokploy n'ajoute pas de suffixe aux App Names `wisal-front` / `wisal-admin`.
 7. La limite de débit du site (50/s, pointes 150) ne gêne pas une navigation normale (sinon augmenter `average`/`burst` dans `wisal.yml`).
-8. Mesures réelles de mémoire (`docker stats`) pour ajuster les limites.
+8. Mesures réelles de mémoire (`docker stats`), recette allumée puis éteinte, pour ajuster les limites (§ 14.5) ; mémoire de l'API pendant l'envoi d'une vidéo 4K et de photos en même temps, sans redémarrage du conteneur.
 9. La construction de l'API depuis le dépôt privé (`context: https://github.com/bicher20/wisal-backend.git#production` + secret `GIT_AUTH_TOKEN`) réussit dans Dokploy (onglet *Deployments* du Compose : la ligne `load git source` doit aboutir). En cas de refus d'authentification : vérifier `WISAL_GITHUB_TOKEN` (expiré ? accès à `wisal-backend` ? *Contents : Read-only*), puis la version de Docker du serveur (BuildKit ≥ 0.13). Contournement provisoire : dans Dokploy, faire pointer le Compose sur un fichier où `build.context` est un dossier cloné sur le serveur (`/opt/wisal/wisal-backend`, mis sur la branche `production`), à signaler à l'équipe.
 10. **Supervision** (validée hors serveur : image construite et lancée avec le même durcissement par la CI, `tests/tester-supervision.sh`) : le service `supervision` est *healthy* ; depuis le tableau de bord (tunnel, § 14.2), les 9 sondes sont vertes. Les sondes HTTPS passent par l'adresse publique **depuis le serveur lui-même** : si elles échouent toutes (délai dépassé) alors que le site répond depuis l'extérieur, le retour vers sa propre IP publique (« hairpin ») est bloqué ; la sonde interne `api-interne` reste alors seule valable, à signaler à l'équipe.
 11. Si la liste d'IP de l'admin (`wisal-admin-ip`) est restreinte, la sonde `admin` reçoit 403 : ajouter l'adresse sous laquelle Traefik voit le serveur (lue dans le journal d'accès de Traefik ou testée avec `curl -sI https://admin.wisal.ma` depuis le serveur) ou accepter cette sonde en rouge.

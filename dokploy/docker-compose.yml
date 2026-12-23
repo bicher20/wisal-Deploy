@@ -295,7 +295,9 @@ services:
       clamav: { condition: service_started }
     deploy:
       resources:
-        limits: { memory: 768M, cpus: "3.0" }
+        # 1 Go (23/12/2026) : l'API répartit elle-même cette mémoire entre PDF, vidéos et images (MEMOIRE_MO dans wisal-backend).
+        # Ne jamais la réduire sans réduire d'abord ces bornes : l'API entière serait tuée. Budget du serveur : docs/09 § 14.5
+        limits: { memory: 1G, cpus: "3.0" }
     logging: *logging
 
   # Tâches de fond : e-mails, SLA des leads, résumés, alertes, publications programmées, revalidation du site

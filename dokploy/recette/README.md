@@ -18,4 +18,4 @@ données d'exemple. Guide pas à pas : **[docs/09-deploiement.md, section 18](..
 | Routage Traefik | `traefik/wisal.yml` | `traefik/wisal-recette.yml` (en plus) |
 
 Vérification : `bash scripts/wisal-doctor.sh --recette` (serveur) ou `--depuis-mon-poste https://test.wisal.ma`.
-Mémoire : ~5 Go de plus (ClamAV compris). Arrêter la recette (Dokploy → Stop) en dehors des séances de test.
+Mémoire : ~5 Go de plus en usage courant (ClamAV compris), 9,6 Go au plus ; budget : docs/09 § 14.5. Arrêter la recette (Dokploy → Stop) en dehors des séances de test.
