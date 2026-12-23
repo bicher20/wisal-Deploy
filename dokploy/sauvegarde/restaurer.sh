@@ -101,10 +101,18 @@ if [ "$ACTION" = revenir ]; then
   [ -n "$MARQUE" ] || refus "aucune base d'avant restauration"
   retour=""; for base in $BASES; do if existe "${base}_avant_$MARQUE"; then retour="$retour $base"; fi; done
   retour="${retour# }"
-  connexions=$(ouvertes "$retour")
-  [ -z "$connexions" ] || refus "bases encore utilisées : $(tr '\n' ' ' <<<"$connexions"): arrêter worker, api, umami et openfga"
+  # Restaurées ensemble, elles reviennent ensemble ; une restauration faite avec --separement s'annule seule
+  if [ $SEPAREMENT = 0 ]; then
+    for base in "$PRINCIPALE" "$AUTORISATIONS"; do
+      if existe "${base}_avant_$MARQUE"; then case " $retour " in *" $base "*) ;; *)
+        refus "$PRINCIPALE et $AUTORISATIONS reviennent ensemble (comptes et droits de la même date) : retirer --bases, ou --separement en connaissance de cause" ;; esac; fi
+    done
+  fi
+  concernees="$retour"; for base in $retour; do concernees="$concernees ${base}_avant_$MARQUE"; done
+  connexions=$(ouvertes "$concernees")
+  [ -z "$connexions" ] || refus "bases encore utilisées : $(tr '\n' ' ' <<<"$connexions"): arrêter worker, api, umami et openfga, et fermer toute session ouverte sur une base *_avant_*"
   confirmer REVENIR "Les bases « $retour » vont reprendre l'état d'avant la restauration du $MARQUE UTC. Ce qui a été saisi depuis cette restauration ne sera plus visible (bases gardées : *_annulee_$STAMP). Les fichiers ne changent pas."
-  sans_connexion "$retour"
+  sans_connexion "$concernees"
   {
     echo "begin;"
     for base in $retour; do
@@ -112,7 +120,7 @@ if [ "$ACTION" = revenir ]; then
       echo "alter database ${base}_avant_$MARQUE rename to $base;"
     done
     echo "commit;"
-  } | psql -X -q -v ON_ERROR_STOP=1 -d postgres -f -
+  } | psql -X -q -v ON_ERROR_STOP=1 -d postgres -f - || refus "renommage refusé par PostgreSQL (raison ci-dessus) : aucune base n'a changé"
   log "restauration du $MARQUE annulée : $retour. Bases retirées gardées : *_annulee_$STAMP"
   echo "Suite : umami-init, Redis, puis Deploy (docs/09 § 13.4). Une fois tout vérifié : wisal-restauration purger"
   exit 0
