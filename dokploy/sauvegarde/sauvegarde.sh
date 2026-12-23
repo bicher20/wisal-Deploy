@@ -51,6 +51,10 @@ FORCER_CONTROLE=0
 mkdir -p "$RACINE"
 log() { printf '%s sauvegarde %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$JOURNAL"; }
 
+# Valeur entre guillemets pour « curl --config - » : clé et adresse passent par l'entrée standard, jamais par les arguments,
+# que la liste des processus du conteneur montre
+pour_curl() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+
 alerte() {
   # Alerte e-mail facultative (Resend), sans jamais inclure de secret ni de donnée
   [ -n "${BACKUP_ALERT_EMAIL:-}" ] && [ -n "${RESEND_API_KEY:-}" ] || return 0
@@ -58,8 +62,8 @@ alerte() {
   corps=$(printf '{"from":"%s","to":["%s"],"subject":"[Wisal] Sauvegarde %s : %s","text":"La sauvegarde %s du serveur Wisal a rencontré un problème : %s.\\nConsulter /sauvegardes/journal.log ou les journaux du service « sauvegarde » dans Dokploy."}' \
     "${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}" "$BACKUP_ALERT_EMAIL" "$STAMP" "$1" "$STAMP" "$1")
   # Le code HTTP est contrôlé : un refus (clé invalide, quota atteint) n'est pas une erreur pour curl
-  code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -X POST "$URL_ALERTE" \
-    -H "Authorization: Bearer $RESEND_API_KEY" -H 'Content-Type: application/json' -d "$corps" 2>/dev/null) || true
+  code=$(printf 'header = "Authorization: Bearer %s"\n' "$(pour_curl "$RESEND_API_KEY")" \
+    | curl -sS -m 20 -o /dev/null -w '%{http_code}' --config - -X POST "$URL_ALERTE" -H 'Content-Type: application/json' -d "$corps" 2>/dev/null) || true
   case "$code" in
     2??) log "alerte e-mail envoyée ($1)" ;;
     *) log "alerte e-mail non envoyée (réponse HTTP ${code:-000} de Resend) : $1" ;;
@@ -69,7 +73,7 @@ alerte() {
 # Contrôle externe : appelé seulement après une réussite complète. L'adresse contient un identifiant : jamais journalisée.
 battement() {
   [ -n "${BACKUP_PING_URL:-}" ] || return 0
-  if curl -fsS -m 20 --retry 3 -o /dev/null "$BACKUP_PING_URL" 2>/dev/null; then log "contrôle externe prévenu de la réussite"
+  if printf 'url = "%s"\n' "$(pour_curl "$BACKUP_PING_URL")" | curl -fsS -m 20 --retry 3 -o /dev/null --config - 2>/dev/null; then log "contrôle externe prévenu de la réussite"
   else log "contrôle externe non joint (BACKUP_PING_URL) : il signalera une absence de sauvegarde"; fi
 }
 

@@ -22,6 +22,7 @@ T="$(mktemp -d)"
 bases_de_test() { psql -At -d postgres -c "select datname from pg_database where datname ~ '^dokt_'"; }
 nettoyer() {
   if [ -n "${IMG:-}" ]; then
+    docker rm -f "wisal-sauv-test-$$-verrou" >/dev/null 2>&1 || true
     for v in fichiers sauvegardes externe; do docker volume rm -f "wisal-sauv-test-$$-$v" >/dev/null 2>&1 || true; done
     docker image rm -f "$IMG" >/dev/null 2>&1 || true
   fi
@@ -179,6 +180,7 @@ PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); pr
 : > "$T/appels"; python3 "$T/faux-resend.py" "$PORT" "$T/appels" & PID_HTTP=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break; sleep 0.3; done
 touch "$T/externe/.wisal-externe"
+printf '#!/bin/sh\necho "$*" >> "%s/arguments-curl"\nexec "%s" "$@"\n' "$T" "$(command -v curl)" > "$T/bin/curl"; chmod +x "$T/bin/curl"
 AVIS=(BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_ALERT_EMAIL=alertes@exemple.ma RESEND_API_KEY=re_FACTICE_test_alerte)
 mkdir -p "$T/lent"; printf '#!/bin/sh\nsleep 60\n' > "$T/lent/pg_dump"; chmod +x "$T/lent/pg_dump"
 : > "$T/sauvegardes/journal.log"
@@ -197,6 +199,7 @@ ok "après kill -9, et avec l'ancien verrou en place, la sauvegarde suivante ré
 [ "$(grep -c '^/battement/200$' "$T/appels")" = 1 ] && ! grep -q "$PORT/battement" "$T/sauvegardes/journal.log" && ok "contrôle externe appelé une fois après la réussite, adresse absente du journal" || ko "contrôle externe"
 "${COMMUN[@]}" "${AVIS[@]}" BACKUP_PING_URL="http://127.0.0.1:$PORT/battement/200" BACKUP_S3_BUCKET=incomplet SAUVEGARDE_URL_ALERTE="http://127.0.0.1:$PORT/200" "$SCRIPT" > "$T/sortie9c.log" 2>&1; R=$?
 [ $R -eq 1 ] && grep -q 'alerte e-mail envoyée (destination S3 mal réglée)' "$T/sortie9c.log" && [ "$(grep -c '^/battement/200$' "$T/appels")" = 1 ] && ok "S3 incomplet : échec, alerte envoyée, contrôle externe non appelé" || ko "S3 incomplet (code $R)"
+grep -q . "$T/arguments-curl" && ! grep -q 're_FACTICE_test_alerte\|/battement/' "$T/arguments-curl" && ok "clé d'envoi et adresse du contrôle externe absentes des arguments de curl" || { cat "$T/arguments-curl"; ko "secret visible dans la liste des processus"; }
 "${COMMUN[@]}" "${AVIS[@]}" SAUVEGARDE_BASES=dokt_inexistante SAUVEGARDE_URL_ALERTE="http://127.0.0.1:1/injoignable" "$SCRIPT" > "$T/sortie9d.log" 2>&1; R=$?
 [ $R -eq 1 ] && grep -q 'alerte e-mail non envoyée (réponse HTTP 000' "$T/sortie9d.log" && ok "Resend injoignable : échec consigné" || ko "Resend injoignable (code $R)"
 set -e
@@ -221,7 +224,8 @@ if [ $POSTGIS = 1 ]; then
 else echo "      PostGIS absent de ce PostgreSQL : jeu d'essai sans géographie"; fi
 q postgres -c "create role dokt_um login" -c "create database dokt_um owner dokt_um"
 q dokt_um -c "set role dokt_um" -c "create table website(id int primary key, domaine text); insert into website values (1, 'wisal.ma'); create table visite(id serial primary key, site int references website(id)); insert into visite(site) select 1 from generate_series(1, 200)"
-COMMUN=("${COMMUN[@]}" SAUVEGARDE_BASES="dokt_wisal dokt_openfga dokt_um" UMAMI_ROLE=dokt_um BACKUP_RESTIC_PASSWORD="$MDP")
+COMMUN=("${COMMUN[@]}" SAUVEGARDE_BASES="dokt_wisal dokt_openfga dokt_um" UMAMI_ROLE=dokt_um BACKUP_RESTIC_PASSWORD="$MDP"
+  UMAMI_BASE_PRINCIPALE=dokt_wisal UMAMI_BASE_AUTORISATIONS=dokt_openfga)
 "${COMMUN[@]}" "$SCRIPT" > "$T/sortie10.log" 2>&1 || { cat "$T/sortie10.log"; ko "sauvegarde avant migration"; }
 empreinte() { q "$1" -c "select md5(string_agg(t::text, '|' order by t.id)) from $2 t"; }
 AVANT="$(empreinte dokt_wisal annonces) $(empreinte dokt_wisal comptes) $(empreinte dokt_wisal journal)"
@@ -248,13 +252,38 @@ W "$RESTAURER" essai > "$T/sortie10c.log" 2>&1; R=$?
   && ok "« essai » : restauration réelle comparée à la production, qui n'est pas modifiée" || { cat "$T/sortie10c.log"; ko "essai (code $R)"; }
 MOT=RESTAURER; W "$RESTAURER" bases --photographie 00000000 > "$T/sortie10d.log" 2>&1; R=$?
 [ $R -ne 0 ] && [ "$(q dokt_wisal -c 'select count(*) from generations')" = 5 ] && ok "photographie inconnue : refus" || ko "photographie inconnue"
+intacte() { [ "$(q dokt_wisal -c 'select count(*) from generations')" = 5 ] && ! grep -q '_avant_' <<<"$(bases_de_test)"; }
+W "$RESTAURER" bases --bases dokt_wisal > "$T/sortie10g.log" 2>&1; R=$?
+[ $R -ne 0 ] && grep -q -- '--separement' "$T/sortie10g.log" && intacte && ok "base principale sans les autorisations : refus sans l'option explicite" || { cat "$T/sortie10g.log"; ko "bases de deux dates différentes (code $R)"; }
+VIEILLE=$(r snapshots --json --tag nocturne | sed 's/},{/}\n{/g' | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4 | head -n 1)
+W "$RESTAURER" bases --bases dokt_um --photographie "$VIEILLE" > "$T/sortie10h.log" 2>&1; R=$?
+[ $R -ne 0 ] && grep -q 'aucune base à restaurer' "$T/sortie10h.log" && ! grep -q 'tapez' "$T/sortie10h.log" && ok "photographie sans la base demandée : refus avant toute confirmation" || { cat "$T/sortie10h.log"; ko "liste vide acceptée (code $R)"; }
+W env RESTAURATION_PLACE_LIBRE_KO=1000 "$RESTAURER" bases > "$T/sortie10i.log" 2>&1; R=$?
+[ $R -ne 0 ] && grep -q 'place libre insuffisante' "$T/sortie10i.log" && intacte && ok "disque trop plein : refus" || { cat "$T/sortie10i.log"; ko "place non contrôlée (code $R)"; }
+W env RESTAURATION_PLACE_LIBRE_KO=1000 "$RESTAURER" essai > "$T/sortie10j.log" 2>&1; R=$?
+[ $R -ne 0 ] && grep -q 'place libre insuffisante' "$T/sortie10j.log" && ok "disque trop plein : l'essai mensuel refuse aussi" || ko "place non contrôlée pour l'essai (code $R)"
+# Service revenu pendant la restauration : pg_restore espionné, une connexion s'ouvre au milieu et reste, ou écrit puis part
+mkdir -p "$T/revenant"; vrai_restore=$(command -v pg_restore)
+printf '#!/bin/bash\nif [ ! -e "%s/fait" ]; then touch "%s/fait"; bash "%s/action" >/dev/null 2>&1 9>&- & sleep 3; fi\nexec "%s" "$@"\n' "$T/revenant" "$T/revenant" "$T/revenant" "$vrai_restore" > "$T/revenant/pg_restore"; chmod +x "$T/revenant/pg_restore"
+echo "psql -X -q -d dokt_wisal -c 'select pg_sleep(900)'" > "$T/revenant/action"
+W env PATH="$T/revenant:$PATH" RESTAURATION_ATTENTE_S=2 "$RESTAURER" bases > "$T/sortie10k.log" 2>&1; R=$?
+[ $R -ne 0 ] && grep -q 'reconnecté' "$T/sortie10k.log" && intacte && ok "service revenu et resté connecté : refus avant la bascule, service nommé, production intacte" || { cat "$T/sortie10k.log"; ko "connexion non recontrôlée (code $R)"; }
+q postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'dokt_wisal'" >/dev/null
+# Restes d'un arrêt brutal (kill -9)
+createdb dokt_wisal_restauration; createdb dokt_openfga_essai
+MOT=non; W "$RESTAURER" purger > "$T/sortie10l.log" 2>&1
+MOT=SUPPRIMER; W "$RESTAURER" purger >> "$T/sortie10l.log" 2>&1
+! grep -q '_restauration\|_essai' <<<"$(bases_de_test)" && intacte && ok "« purger » retire aussi les copies de travail d'un arrêt brutal" || { cat "$T/sortie10l.log"; ko "restes d'un arrêt brutal"; }
+MOT=RESTAURER; rm -f "$T/revenant/fait"
+echo "psql -X -q -d dokt_wisal -c \"insert into comptes(nom) values ('arrivé pendant')\"" > "$T/revenant/action"
 # Dépôt en lecture seule : comme le montage « :ro » du guide (sans effet pour root)
 chmod -R a-w "$DEPOT"
-W "$RESTAURER" bases > "$T/sortie10e.log" 2>&1; R=$?
+W env PATH="$T/revenant:$PATH" "$RESTAURER" bases > "$T/sortie10e.log" 2>&1; R=$?
 chmod -R u+w "$DEPOT"
 [ $R -eq 0 ] || { cat "$T/sortie10e.log"; ko "restauration des bases (code $R)"; }
 set -e
 grep -E 'tables,|bases en place' "$T/sortie10e.log" | sed 's/^/      /'
+grep -q 'ATTENTION.*dokt_wisal' "$T/sortie10e.log" && ok "écriture arrivée pendant la restauration : signalée, avec la base où la retrouver" || { cat "$T/sortie10e.log"; ko "écriture perdue sans avertissement"; }
 [ "$(empreinte dokt_wisal annonces) $(empreinte dokt_wisal comptes) $(empreinte dokt_wisal journal)" = "$AVANT" ] && ok "dépôt en lecture seule : base principale identique à la sauvegarde" || ko "base principale différente"
 [ "$(q dokt_wisal -c "select to_regclass('generations') is null and to_regtype('origine') is null")" = t ] && ok "table et type de la migration retirés" || ko "restes de la migration"
 [ "$(q dokt_openfga -c 'select count(*) from tuple')" = 50 ] && ok "autorisations restaurées avec la base" || ko "autorisations"
@@ -264,8 +293,13 @@ q dokt_wisal -c "delete from journal" >/dev/null 2>&1 && ko "déclencheur perdu"
 [ "$(psql -X -At -U dokt_um -d dokt_um -c 'select count(*) from visite' 2>&1)" = 200 ] && ok "mesure d'audience lisible par le rôle d'Umami" || ko "Umami ne lit plus ses tables"
 [ "$(q postgres -c "select has_database_privilege('dokt_um', 'dokt_wisal', 'connect') or has_database_privilege('dokt_um', 'dokt_openfga', 'connect')")" = f ] && ok "le rôle d'Umami n'entre pas dans les autres bases" || ko "CONNECT resté ouvert"
 [ "$(bases_de_test | grep -c '_avant_')" = 3 ] && ok "bases d'avant gardées" || ko "bases d'avant"
+MOT=REVENIR; W "$RESTAURER" revenir > "$T/sortie10m.log" 2>&1 || { cat "$T/sortie10m.log"; ko "revenir"; }
+[ "$(q dokt_wisal -c "select count(*) from comptes where nom = 'arrivé pendant'")" = 1 ] && [ "$(q dokt_openfga -c 'select count(*) from tuple')" = 0 ] && [ "$(bases_de_test | grep -c '_annulee_')" = 3 ] \
+  && ok "« revenir » remet ensemble les bases d'avant la restauration" || ko "revenir : bases"
+W "$RESTAURER" revenir > "$T/sortie10n.log" 2>&1 && ko "revenir sans base d'avant" || ok "« revenir » sans base d'avant : refus"
+MOT=RESTAURER; W "$RESTAURER" bases > "$T/sortie10o.log" 2>&1 || { cat "$T/sortie10o.log"; ko "seconde restauration"; }
 MOT=SUPPRIMER; W "$RESTAURER" purger > "$T/sortie10f.log" 2>&1 || { cat "$T/sortie10f.log"; ko "purger"; }
-[ "$(bases_de_test | grep -c '_avant_')" = 0 ] && [ "$(q dokt_openfga -c 'select count(*) from tuple')" = 50 ] && ok "« purger » les supprime, et elles seules" || ko "purge"
+[ "$(bases_de_test | grep -c '_avant_\|_annulee_')" = 0 ] && [ "$(q dokt_openfga -c 'select count(*) from tuple')" = 50 ] && ok "« purger » les supprime, et elles seules" || ko "purge"
 
 echo "11. Restauration des fichiers (dépôt en lecture seule)"
 # restic rétablit aussi les dates des dossiers parents : en dehors de root, la cible est un dossier du test et non « / »
@@ -275,6 +309,7 @@ rm -f "$S/public/immo/photo-3-lg.webp"; echo "ajouté après" > "$S/private/fina
 chmod -R a-w "$DEPOT"; MOT=RESTAURER
 W "$RESTAURER" fichiers > "$T/sortie11.log" 2>&1 || { chmod -R u+w "$DEPOT"; cat "$T/sortie11.log"; ko "restauration des fichiers"; }
 chmod -R u+w "$DEPOT"
+grep -q 'quarantaine' "$T/sortie11.log" && grep -qi 'instantané netcup' "$T/sortie11.log" && ok "confirmation : quarantaine effacée et instantané rappelés" || ko "confirmation incomplète"
 grep -q 'bilan confidentiel' "$S/private/finance/bilan.pdf" && [ -s "$S/public/immo/photo-3-lg.webp" ] && [ ! -e "$S/private/finance/apres.pdf" ] && ok "fichier supprimé et fichier modifié rétablis, fichier ajouté ensuite retiré" || ko "fichiers"
 [ "$(stat -c %a "$S/private/finance/bilan.pdf")" = 640 ] && ok "droits rétablis"
 R=0; "${COMMUN[@]}" "$RESTAURER" --inconnu >/dev/null 2>&1 || R=$?
@@ -295,10 +330,20 @@ if [[ "$PGHOST" != /* ]] && command -v docker >/dev/null 2>&1 && docker info >/d
   service wisal-restauration essai > "$T/sortie12b.log" 2>&1 || { cat "$T/sortie12b.log"; ko "essai de restauration dans le conteneur"; }
   ok "wisal-restauration essai dans le conteneur"
   fichiers 'cd /donnees/storage/public; echo apres > a.webp; rm b.webp; echo ajoutee > c.webp'
-  echo RESTAURER | docker run --rm -i --user 0:0 -e BACKUP_RESTIC_PASSWORD -v "$V-fichiers:/donnees/storage" -v "$V-externe:/externe:ro" \
-    --entrypoint wisal-restauration "$IMG" fichiers > "$T/sortie12c.log" 2>&1 || { cat "$T/sortie12c.log"; ko "restauration des fichiers par la commande du guide"; }
+  guide() { echo RESTAURER | docker run --rm -i --user 0:0 -e BACKUP_RESTIC_PASSWORD -v "$V-fichiers:/donnees/storage" -v "$V-externe:/externe:ro" "$@" \
+    --entrypoint wisal-restauration "$IMG" fichiers; }
+  guide > "$T/sortie12d.log" 2>&1 && ko "restauration sans le volume des sauvegardes acceptée" || { grep -q 'volume des sauvegardes' "$T/sortie12d.log" && ok "volume des sauvegardes non monté (pas de verrou commun) : refus" || { cat "$T/sortie12d.log"; ko "refus attendu"; }; }
+  # Verrou tenu par une autre opération, dans un autre conteneur
+  docker run -d --rm --name "$V-verrou" -v "$V-sauvegardes:/sauvegardes" --entrypoint bash "$IMG" -c 'exec 9>>/sauvegardes/.verrou-sauvegarde; flock 9; sleep 120' >/dev/null; sleep 2
+  guide -v "$V-sauvegardes:/sauvegardes" > "$T/sortie12e.log" 2>&1 && ko "verrou commun ignoré" || { grep -q 'déjà en cours' "$T/sortie12e.log" && ok "sauvegarde en cours dans un autre conteneur : restauration des fichiers refusée" || { cat "$T/sortie12e.log"; ko "verrou commun"; }; }
+  docker rm -f "$V-verrou" >/dev/null
+  # Serveur neuf : verrou et journal pas encore créés, la commande tourne en root
+  docker run --rm --user 0:0 -v "$V-sauvegardes:/sauvegardes" --entrypoint sh "$IMG" -c 'rm -f /sauvegardes/.verrou-sauvegarde /sauvegardes/journal.log'
+  guide -v "$V-sauvegardes:/sauvegardes" > "$T/sortie12c.log" 2>&1 || { cat "$T/sortie12c.log"; ko "restauration des fichiers par la commande du guide"; }
   [ "$(fichiers 'cd /donnees/storage/public; cat a.webp b.webp; ls | wc -l; stat -c %u a.webp' | tr '\n' ' ')" = "avant perdue 2 1000 " ] \
     && ok "fichiers rétablis dans le volume, dépôt monté en lecture seule, propriétaire 1000" || ko "fichiers du volume"
+  [ -z "$(docker run --rm --user 0:0 -v "$V-sauvegardes:/sauvegardes" --entrypoint find "$IMG" /sauvegardes ! -user 1000)" ] && ok "aucun fichier de root laissé dans le volume des sauvegardes" || ko "fichiers de root dans le volume des sauvegardes"
+  service wisal-sauvegarde > "$T/sortie12f.log" 2>&1 && ok "la sauvegarde suivante réussit" || { cat "$T/sortie12f.log"; ko "sauvegarde bloquée après une restauration par root"; }
 else echo "      Docker ou PostgreSQL par TCP absent : section non lancée ici (couverte par la CI)"; fi
 
 echo SAUVEGARDE_TEST_OK

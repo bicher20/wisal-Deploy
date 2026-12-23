@@ -117,6 +117,11 @@ cp "$D/versions.env" "$TMP/avant"; V proposer front=inexistant >"$TMP/p2" 2>&1; 
 [[ $code == 1 ]] && cmp -s "$D/versions.env" "$TMP/avant"; verifier $? "proposer : référence introuvable refusée, fichier intact"
 V proposer front=v1.2.0 >/dev/null 2>&1 && grep -qx "WISAL_FRONT_VERSION=$B2" "$D/versions.env"; verifier $? "proposer : étiquette (tag) convertie en SHA"
 V proposer front=main >/dev/null 2>&1
+cp "$D/versions.env" "$TMP/avant"; commit backend main "$A2"; commit admin main "$X"
+V proposer front=v1.2.0 >"$TMP/p3" 2>&1; code=$?
+[[ $code == 0 ]] && grep -qx "WISAL_FRONT_VERSION=$B2" "$D/versions.env" && grep -qx "WISAL_BACKEND_VERSION=$A1" "$D/versions.env" && grep -qx "WISAL_ADMIN_VERSION=$C1" "$D/versions.env" && [[ $(grep -c 'laissé tel quel' "$TMP/p3") == 2 ]]
+verifier $? "proposer front=… : l'API et l'admin gardent leur version, même si leur main a avancé (E4)"
+commit backend main "$A1"; commit admin main "$C1"; cp "$TMP/avant" "$D/versions.env"
 V proposer pirate=main >/dev/null 2>&1; [[ $? == 2 ]]; verifier $? "proposer : application inconnue refusée (code 2)"
 
 echo "Publier : garde-fous"
@@ -184,6 +189,7 @@ n=$(nb_ecritures); V publier >"$TMP/pub5" 2>&1
 [[ $(nb_ecritures) == "$n" ]] && grep -q 'rien à redéployer' "$TMP/pub5"; verifier $? "publier deux fois : aucune écriture, rien à redéployer"
 
 echo "Nouvelle version puis retour arrière"
+git clone -q -b main "$TMP/origine.git" "$TMP/retard" 2>/dev/null; git -C "$TMP/retard" config user.email test@exemple.ma; git -C "$TMP/retard" config user.name Test
 commit backend main "$A2"; sur_main backend "$A2"; ci backend "$A2"
 V proposer >/dev/null 2>&1; livrer
 V publier >"$TMP/pub6" 2>&1; code=$?
@@ -193,7 +199,17 @@ V etat >/dev/null 2>&1; echo "$X" >"$E/refs/wisal-admin_production"
 V etat >"$TMP/etat2" 2>&1; code=$?
 [[ $code == 1 ]] && grep -q "wisal-admin : fichier ${C1:0:12}, branche ${X:0:12}" "$TMP/etat2"; verifier $? "etat : écart fichier / branche signalé"
 echo "$C1" >"$E/refs/wisal-admin_production"
+prs() { grep -c '^PR ' "$E/journal"; }
+n=$(prs); (cd "$TMP/retard" && bash scripts/versions.sh pr) >"$TMP/ret0" 2>&1; code=$?
+[[ $code == 1 && $(prs) == "$n" ]] && grep -q 'git pull' "$TMP/ret0"; verifier $? "pr depuis un dossier en retard, fichier non modifié : refus, aucun retour arrière involontaire (E3)"
+cp "$TMP/retard/versions.env" "$TMP/avant"; (cd "$TMP/retard" && bash scripts/versions.sh proposer front=v1.2.0) >"$TMP/ret0" 2>&1; code=$?
+[[ $code == 1 ]] && cmp -s "$TMP/avant" "$TMP/retard/versions.env" && grep -q 'git pull' "$TMP/ret0"; verifier $? "proposer depuis un dossier en retard : refus, sinon la PR ramènerait les autres versions en arrière"
+sed "s/^WISAL_FRONT_VERSION=.*/WISAL_FRONT_VERSION=$B2/" "$TMP/avant" >"$TMP/retard/versions.env"; (cd "$TMP/retard" && bash scripts/versions.sh pr) >"$TMP/ret0" 2>&1; code=$?
+[[ $code == 1 && $(prs) == "$n" ]] && grep -q 'git checkout -- versions.env' "$TMP/ret0"; verifier $? "pr depuis un dossier en retard, fichier modifié : refus avec la marche à suivre"
+# En-tête seul modifié depuis la dernière mise en ligne : ce n'est pas un état de versions à reprendre
+sed -i.bak '1s/$/ (en-tête corrigé)/' "$D/versions.env"; rm -f "$D/versions.env.bak"; livrer
 V retour >"$TMP/ret" 2>&1; code=$?
+grep -q 'en-tête corrigé' "$D/versions.env"; verifier $? "retour : l'en-tête corrigé est conservé, seules les versions reculent (E5)"
 [[ $code == 0 ]] && grep -qx "WISAL_BACKEND_VERSION=$A1" "$D/versions.env" && grep -q VERSIONS_RETOUR_OK "$TMP/ret" && grep -q 'versions.sh pr' "$TMP/ret"
 verifier $? "retour : versions.env remis à l'état précédent, PR demandée (aucun envoi direct)"
 V publier >/dev/null 2>&1; [[ $? == 1 && $(branche backend production) == "$A2" ]]; verifier $? "retour : publication refusée tant que la PR n'est pas fusionnée"
@@ -201,7 +217,10 @@ livrer && grep -q '^Retour arrière des versions production (état de' "$E/pr_te
 V publier >"$TMP/pub7" 2>&1; code=$?
 [[ $code == 0 && $(branche backend production) == "$A1" ]] && grep -q "^PATCH repos/bicher20/wisal-backend/git/refs/heads/production sha=$A1 force=true" "$E/journal"
 verifier $? "retour : branche reculée (déplacement forcé) puis Deploy"
-premier=$(git -C "$D" log --format=%H --reverse | head -n 1)
+cp "$D/versions.env" "$TMP/avant"; V retour >"$TMP/ret2" 2>&1; code=$?
+[[ $code == 1 ]] && cmp -s "$TMP/avant" "$D/versions.env" && grep -q "déjà d'un retour arrière" "$TMP/ret2" && grep -q "backend ${A2:0:12}" "$TMP/ret2" && grep -q "backend $(sha 0 | cut -c1-12)" "$TMP/ret2"
+verifier $? "deux retours de suite : la version retirée n'est pas remise, les états possibles sont listés (E5)"
+premier=$(git -C "$D" rev-list --max-parents=0 HEAD)  # pas « log --reverse » : ordre incertain entre commits de la même seconde
 V retour "$premier" >/dev/null 2>&1 && grep -qx "WISAL_BACKEND_VERSION=$(sha 0)" "$D/versions.env"; verifier $? "retour COMMIT : état d'un commit précis de wisal-deploy"
 touch "$E/refus_pr"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "$E/refus_pr"
 [[ $code == 1 ]] && grep -q 'compare/main...versions/production-' "$TMP/pr2"; verifier $? "pr : ouverture refusée par GitHub → adresse pour l'ouvrir à la main"
@@ -235,16 +254,17 @@ id_de() { sed -n "s#^$1 ##p" "$F/images" | tail -n 1; }
 case "$1 $2" in
   "ps -aq") echo c1; echo c2 ;;
   "inspect -f")
+    e="$(cat "$F/tourne" 2>/dev/null || echo ancienne)"
     case "$3 $4" in
       *Config.Image*c1) echo wisal-backend:dokploy-test ;; *Config.Image*c2) echo wisal-backend:dokploy ;;
       *project.config_files*) echo "$F/compose.yml" ;; *compose.project*c2) echo wisal-prod-x ;; *compose.project*) echo wisal-recette-x ;;
-      *State*) echo healthy ;; *.Image*) echo ancienne ;;
+      *State*) cat "$F/sante" 2>/dev/null || echo healthy ;; *.Image*) echo "$e" ;;
     esac ;;
   "image inspect") if [[ "$3" == -f ]]; then id_de "$5"; else [[ -n "$(id_de "$3")" ]]; fi ;;
   "tag "*) i="$(id_de "$2")"; echo "$3 ${i:-$2}" >>"$F/images" ;;
   "run --rm")
     [[ -f "$F/panne" && "$*" =~ $(cat "$F/panne") ]] && { echo "docker: Error response from daemon" >&2; exit 125; }
-    cd "$F/m_$(id_de "$7")" && shift 5 && if [[ "$1" == ls ]]; then ls; else cat "${3#drizzle/}"; fi ;;
+    i="$(id_de "$7")"; cd "$F/m_${i:-$7}" && shift 5 && case "$1" in ls) ls ;; sh) sha256sum -- *.sql ;; *) cat "${3#drizzle/}" ;; esac ;;
   "compose -p")
     case " $* " in
       *" build api "*) [[ -f "$F/construction_ko" ]] && exit 1; echo "wisal-backend:dokploy $(cat "$F/construite")" >>"$F/images" ;;
@@ -264,35 +284,66 @@ prep() { # $1 image construite ; reste : options
 image() { sed -n "s#^$1 ##p" "$P/images" | tail -n 1; }
 prep nouvelle; [[ $? == 0 && "$(image wisal-backend:precedente)" == ancienne && "$(image wisal-backend:dokploy)" == nouvelle ]] && grep -q API_PREPAREE "$TMP/prep" && grep -q 0002_b.sql "$TMP/prep" && ! grep -q 0001_a.sql "$TMP/prep" && ! grep -qE ' (up|stop|rm|down) ' "$P/journal" && grep -q -- '-p wisal-prod-x .*migrate.js' "$P/journal"
 verifier $? "préparer : ancienne image gardée, nouvelle construite et migrée, aucun service touché (instance de production)"
-touch "$P/migration_ko"; prep nouvelle; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q "L'ancienne API reste en ligne" "$TMP/prep" && ! grep -q ' up ' "$P/journal"
+touch "$P/migration_ko"; prep nouvelle; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q "Rien n'a changé pour l'API en service" "$TMP/prep" && ! grep -q ' up ' "$P/journal"
 verifier $? "préparer : migration en échec → ancienne image remise, ancienne API jamais arrêtée"; rm -f "$P/migration_ko"
 touch "$P/construction_ko"; prep nouvelle; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && ! grep -q migrate.js "$P/journal"
 verifier $? "préparer : construction en échec → aucune migration"; rm -f "$P/construction_ko"
-prep risquee; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q 'DROP COLUMN' "$TMP/prep" && ! grep -q migrate.js "$P/journal"
+prep risquee; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -qi 'DROP COLUMN' "$TMP/prep" && ! grep -q migrate.js "$P/journal"
 verifier $? "préparer : migration qui retire une colonne refusée tant qu'elle n'est pas déclarée vérifiée"
 prep risquee --migrations-verifiees && grep -q migrate.js "$P/journal"; verifier $? "préparer --migrations-verifiees : acceptée"
 # Lecture impossible d'une image : jamais prise pour « aucune migration nouvelle » ni pour « aucun risque »
 arrete() { # $1 texte attendu, $2 intitulé (après prep)
   local code=$?; [[ $code == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -qF "$1" "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "$2"
 }
-echo 'dokploy drizzle$' >"$P/panne"; prep risquee; arrete "illisible" "préparer : liste des migrations de la nouvelle image illisible → arrêt"
-echo 'precedente drizzle$' >"$P/panne"; prep nouvelle; arrete "illisible" "préparer : liste des migrations de l'image en service illisible → arrêt"
+echo '(ls|sh) wisal-backend:dokploy ' >"$P/panne"; prep risquee; arrete "illisible" "préparer : liste des migrations de la nouvelle image illisible → arrêt"
+echo '(ls|sh) (ancienne|wisal-backend:precedente) ' >"$P/panne"; prep nouvelle; arrete "illisible" "préparer : liste des migrations de l'image en service illisible → arrêt"
 echo 'drizzle/0002_b.sql$' >"$P/panne"; prep risquee; arrete "0002_b.sql illisible" "préparer : fichier d'une migration illisible → arrêt"
 prep risquee --migrations-verifiees; arrete "0002_b.sql illisible" "préparer --migrations-verifiees : fichier illisible → arrêt aussi"; rm -f "$P/panne"
 mkdir -p "$P/m_vide"; prep vide; arrete "illisible" "préparer : nouvelle image sans aucune migration → arrêt"
 essai_sql() { # $1 SQL, $2 intitulé : la migration doit être refusée
-  mkdir -p "$P/m_sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; printf "$1" >"$P/m_sql/0002_b.sql"; prep sql; arrete "0002_b.sql retire" "préparer : $2 → refus"
+  mkdir -p "$P/m_sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; printf -- "$1" >"$P/m_sql/0002_b.sql"; prep sql; arrete "0002_b.sql contient" "préparer : $2 → refus"
+}
+accepte_sql() { # $1 SQL, $2 intitulé : la migration est sans effet sur l'ancienne API
+  mkdir -p "$P/m_sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; printf -- "$1" >"$P/m_sql/0002_b.sql"; prep sql && grep -q migrate.js "$P/journal"; verifier $? "préparer : $2 → accepté"
 }
 essai_sql 'ALTER TABLE "users" DROP\nCOLUMN "nom";\n' "DROP et COLUMN sur deux lignes"
 essai_sql 'ALTER TABLE "users" DROP\r\n\t COLUMN "nom";\n' "DROP et COLUMN séparés par une fin de ligne Windows et une tabulation"
 essai_sql 'ALTER TABLE "users" DROP -- ancien nom\n  COLUMN "nom";\n' "DROP et COLUMN séparés par un commentaire"
 essai_sql 'ALTER TABLE "users" ALTER COLUMN "age"\n TYPE text;\n' "changement de type sans SET DATA"
 essai_sql 'ALTER TABLE "users" ADD COLUMN "a" text\n NOT NULL;\n' "colonne obligatoire sans valeur par défaut"
-printf '' >"$P/m_sql/0002_b.sql"; prep sql; arrete "0002_b.sql illisible" "préparer : fichier de migration vide → arrêt"
+essai_sql 'ALTER TABLE users ALTER a DROP DEFAULT;' "valeur par défaut retirée"
+essai_sql 'ALTER TABLE "users" ADD CONSTRAINT "u" UNIQUE("a");' "contrainte UNIQUE sur une table existante"
+essai_sql 'ALTER TABLE "users" ADD CONSTRAINT "u" CHECK (a > 0);' "contrainte CHECK"
+essai_sql 'CREATE UNIQUE INDEX "u" ON "users" ("a");' "index unique sur une table existante"
+essai_sql 'DELETE FROM users;' "DELETE"
+essai_sql 'UPDATE "users" SET "a" = 1;' "UPDATE"
+essai_sql 'DROP FUNCTION f();' "DROP FUNCTION"
+essai_sql 'ALTER TABLE users DROP b;' "DROP sans COLUMN ni guillemets"
+essai_sql 'ALTER TABLE users RENAME b TO c;' "RENAME sans COLUMN"
+essai_sql 'ALTER TABLE users ADD b int NOT NULL;' "ADD … NOT NULL sans COLUMN"
+essai_sql 'ALTER TABLE users ADD COLUMN a int NOT NULL, ADD COLUMN b int DEFAULT 1;' "deux colonnes, le défaut de l'une ne couvre pas l'autre"
+essai_sql 'ALTER TABLE users ADD COLUMN "default" text NOT NULL;' "colonne nommée « default »"
+essai_sql "ALTER TABLE users ADD COLUMN a text NOT NULL CHECK (a <> ' default ');" "« default » dans un texte"
+essai_sql 'CREATE TABLE a();\nDO $$ BEGIN DELETE FROM users; END $$;' "bloc DO"
+essai_sql "CREATE TYPE t AS ENUM ('a; b" "texte non terminé"
+essai_sql 'ALTER TABLE "users" ADD CONSTRAINT "f" FOREIGN KEY ("ancienne") REFERENCES "b"("id");' "clé étrangère sur une colonne existante"
+accepte_sql 'CREATE TYPE "t" AS ENUM('"'a;b', 'drop table'"');--> statement-breakpoint\nCREATE TABLE "n" (\n"id" uuid PRIMARY KEY, "x" text NOT NULL, CONSTRAINT "c" CHECK (x > 0));\nALTER TABLE "n" ADD CONSTRAINT "f" FOREIGN KEY ("x") REFERENCES "public"."users"("id");\nCREATE UNIQUE INDEX "u" ON "n" USING btree ("x");' "table neuve avec ses contraintes et son index unique"
+accepte_sql '-- DROP TABLE users;\n/* UPDATE users; */ ALTER TABLE "users" ADD COLUMN "a" uuid;\nALTER TABLE "users" ADD COLUMN "b" integer DEFAULT 0 NOT NULL, ADD COLUMN c numeric(10,2);\nALTER TABLE "users" ADD CONSTRAINT "f" FOREIGN KEY ("a") REFERENCES "b"("id");\nCREATE INDEX "i" ON "users" USING gin ("b");\nALTER TYPE "public"."t" ADD VALUE '"'x' BEFORE 'y'"';' "colonnes facultatives, index simple, valeur d'énumération, commentaires"
+cp "$P/m_nouvelle/"* "$P/m_sql/"; echo 'create table a(b int);' >"$P/m_sql/0001_a.sql"; prep sql; arrete "0001_a.sql" "préparer : migration déjà appliquée dont le contenu a changé → refus"
+printf '' >"$P/m_sql/0002_b.sql"; cp "$P/m_ancienne/0001_a.sql" "$P/m_sql/"; prep sql; arrete "0002_b.sql illisible" "préparer : fichier de migration vide → arrêt"
 prep ancienne && grep -q API_INCHANGEE "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "préparer : version déjà en service, rien à faire"
+# E1 : B (en panne) tourne, A est gardée ; préparer le correctif C ne doit pas remplacer A par B
+echo en_panne >"$P/tourne"; echo unhealthy >"$P/sante"; mkdir -p "$P/m_en_panne"; cp "$P/m_ancienne/"* "$P/m_en_panne/"
+prep2() { echo "$1" >"$P/construite"; printf 'wisal-backend:precedente bonne\nwisal-backend:dokploy en_panne\n' >"$P/images"; : >"$P/journal"; FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" "${@:2}" >"$TMP/prep" 2>&1; }
+prep2 nouvelle; [[ $? == 0 && "$(image wisal-backend:precedente)" == bonne && "$(image wisal-backend:dokploy)" == nouvelle ]] && grep -q "n'est pas en bonne santé" "$TMP/prep"
+verifier $? "préparer alors que l'API en service est en panne : la bonne image gardée est conservée (E1)"
+touch "$P/construction_ko"; prep2 nouvelle; [[ $? == 1 && "$(image wisal-backend:precedente)" == bonne && "$(image wisal-backend:dokploy)" == en_panne ]]; verifier $? "… et un échec de construction ne change aucune des deux images"; rm -f "$P/construction_ko"
+prep2 x --revenir; [[ $? == 0 && "$(image wisal-backend:dokploy)" == bonne ]]; verifier $? "… puis « --revenir » remet la bonne image"
+echo bonne >"$P/tourne"; prep2 x --revenir; [[ $? == 1 ]] && grep -q 'déjà celle qui tourne' "$TMP/prep"; verifier $? "revenir quand l'image gardée est celle qui tourne : refus"
+rm -f "$P/tourne" "$P/sante"
 prep nouvelle --revenir; [[ $? == 1 ]] && grep -q 'aucune image gardée' "$TMP/prep"; verifier $? "revenir sans image gardée : refus"
 printf 'wisal-backend:precedente ancienne\nwisal-backend:dokploy nouvelle\n' >"$P/images"; : >"$P/journal"
-FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" --revenir >"$TMP/prep" 2>&1; [[ $? == 0 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q -- ' up -d --no-build --no-deps api worker' "$P/journal" && grep -q 'versions.sh retour' "$TMP/prep"
+echo nouvelle >"$P/tourne"; FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" --revenir >"$TMP/prep" 2>&1; [[ $? == 0 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q -- ' up -d --no-build --no-deps api worker' "$P/journal" && grep -q 'versions.sh retour' "$TMP/prep"
 verifier $? "revenir : image gardée remise en service sans construction"
 
 echo "$((total - echecs))/$total contrôles réussis"

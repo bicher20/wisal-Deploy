@@ -47,7 +47,10 @@ mise à jour de restic) : **`docs/09-deploiement.md` section 13**. Ce fichier co
 12. **Verrou du noyau** (`flock`) commun aux sauvegardes et aux restaurations : un arrêt brutal ne bloque plus la suite. Une
     sauvegarde refusée parce qu'une autre tourne envoie une alerte.
 13. **Alertes** : code de réponse de Resend contrôlé et journalisé ; contrôle externe `BACKUP_PING_URL` appelé après chaque
-    réussite, obligatoire en production avant l'ouverture (`wisal-doctor`).
+    réussite, obligatoire en production avant l'ouverture (`wisal-doctor`). Clé et adresse passent à curl par l'entrée standard.
+14. **Garde-fous de la restauration** (contre-expertise A17) : `wisal` et `openfga` ensemble, place libre contrôlée, connexions
+    recontrôlées avant la bascule, écriture tardive signalée, `revenir` remet les bases d'avant. Pour les fichiers : verrou
+    commun par le volume des sauvegardes, et instantané netcup obligatoire, car rien d'autre ne permet de revenir.
 
 ## Gain d'espace estimé
 Avant : 14 archives complètes sur le serveur + 60 sur le Storage Space. Après : 0 sur le serveur, ≈ 1 copie des fichiers
