@@ -13,7 +13,9 @@
 #  5. le jour BACKUP_CHECK_WEEKDAY (7 = dimanche) ou avec --verifier : restic check + relecture d'une part des données
 #    (BACKUP_CHECK_SUBSET, 5 % par défaut) + restauration test d'un échantillon de fichiers comparés à l'original ;
 #  6. fichier témoin .derniere-reussite (lu par l'automatisation « Contrôle des sauvegardes » et le healthcheck),
-#    journal /sauvegardes/journal.log, alerte e-mail en cas d'échec.
+#    journal /sauvegardes/journal.log, alerte e-mail en cas d'échec ; puis appel de l'adresse de contrôle externe
+#    BACKUP_PING_URL (facultative ici, exigée par wisal-doctor en production) : c'est ce service qui prévient si l'appel
+#    ne vient plus, même quand le serveur ou Resend est en panne.
 #
 # Destinations (dépôts restic, chiffrés AES-256 + authentifiés, mot de passe BACKUP_RESTIC_PASSWORD) :
 #  - netcup Storage Space (NFS monté sur /externe, fichier témoin .wisal-externe) → /externe/wisal-restic ;
@@ -37,7 +39,9 @@ ECHANTILLON="${BACKUP_SAMPLE_FILES:-20}"
 PREFIXE="${BACKUP_S3_PREFIX:-wisal}"
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 TRAVAIL="$RACINE/bases"
-VERROU="$RACINE/.verrou"
+# Verrou du noyau (flock) sur un fichier : libéré tout seul si la sauvegarde est tuée (Deploy, redémarrage, mémoire)
+VERROU="$RACINE/.verrou-sauvegarde"
+URL_ALERTE="${SAUVEGARDE_URL_ALERTE:-https://api.resend.com/emails}"
 JOURNAL="$RACINE/journal.log"
 HOTE=wisal
 ETIQUETTE=nocturne
@@ -50,12 +54,23 @@ log() { printf '%s sauvegarde %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$JOURNAL
 alerte() {
   # Alerte e-mail facultative (Resend), sans jamais inclure de secret ni de donnée
   [ -n "${BACKUP_ALERT_EMAIL:-}" ] && [ -n "${RESEND_API_KEY:-}" ] || return 0
-  local corps
+  local corps code
   corps=$(printf '{"from":"%s","to":["%s"],"subject":"[Wisal] Sauvegarde %s : %s","text":"La sauvegarde %s du serveur Wisal a rencontré un problème : %s.\\nConsulter /sauvegardes/journal.log ou les journaux du service « sauvegarde » dans Dokploy."}' \
     "${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}" "$BACKUP_ALERT_EMAIL" "$STAMP" "$1" "$STAMP" "$1")
-  curl -sS -m 20 -o /dev/null -X POST https://api.resend.com/emails \
-    -H "Authorization: Bearer $RESEND_API_KEY" -H 'Content-Type: application/json' -d "$corps" \
-    || log "alerte e-mail non envoyée"
+  # Le code HTTP est contrôlé : un refus (clé invalide, quota atteint) n'est pas une erreur pour curl
+  code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -X POST "$URL_ALERTE" \
+    -H "Authorization: Bearer $RESEND_API_KEY" -H 'Content-Type: application/json' -d "$corps" 2>/dev/null) || true
+  case "$code" in
+    2??) log "alerte e-mail envoyée ($1)" ;;
+    *) log "alerte e-mail non envoyée (réponse HTTP ${code:-000} de Resend) : $1" ;;
+  esac
+}
+
+# Contrôle externe : appelé seulement après une réussite complète. L'adresse contient un identifiant : jamais journalisée.
+battement() {
+  [ -n "${BACKUP_PING_URL:-}" ] || return 0
+  if curl -fsS -m 20 --retry 3 -o /dev/null "$BACKUP_PING_URL" 2>/dev/null; then log "contrôle externe prévenu de la réussite"
+  else log "contrôle externe non joint (BACKUP_PING_URL) : il signalera une absence de sauvegarde"; fi
 }
 
 nettoyer() { rm -rf "$TRAVAIL" "$RACINE/.echantillon" 2>/dev/null || true; }
@@ -65,7 +80,6 @@ echec() {
   log "ÉCHEC (ligne $ligne)"
   nettoyer
   alerte "échec"
-  rmdir "$VERROU" 2>/dev/null || true
   exit 1
 }
 trap 'echec $LINENO' ERR
@@ -80,25 +94,30 @@ if [ "${#BACKUP_RESTIC_PASSWORD}" -lt 24 ] || [[ "$BACKUP_RESTIC_PASSWORD" == *[
   log "BACKUP_RESTIC_PASSWORD trop court (24 caractères au moins) ou valeur d'exemple : sauvegarde refusée"; alerte "mot de passe du dépôt trop faible"; exit 1
 fi
 entier BACKUP_KEEP_DAILY "$GARDE_J" 365; entier BACKUP_KEEP_WEEKLY "$GARDE_S" 520; entier BACKUP_KEEP_MONTHLY "$GARDE_M" 240
-[ $((GARDE_J + GARDE_S + GARDE_M)) -gt 0 ] || { log "rotation : au moins une sauvegarde doit être gardée"; exit 1; }
-[[ "$JOUR_CONTROLE" =~ ^[1-7]$ ]] || { log "BACKUP_CHECK_WEEKDAY invalide : « $JOUR_CONTROLE » (1 = lundi … 7 = dimanche)"; exit 1; }
-[[ "$PART_CONTROLE" =~ ^([0-9]{1,2}(\.[0-9]+)?%|100%|[0-9]+/[0-9]+)$ ]] || { log "BACKUP_CHECK_SUBSET invalide : « $PART_CONTROLE » (ex. 5% ou 1/10)"; exit 1; }
+[ $((GARDE_J + GARDE_S + GARDE_M)) -gt 0 ] || { log "rotation : au moins une sauvegarde doit être gardée"; alerte "réglage invalide"; exit 1; }
+[[ "$JOUR_CONTROLE" =~ ^[1-7]$ ]] || { log "BACKUP_CHECK_WEEKDAY invalide : « $JOUR_CONTROLE » (1 = lundi … 7 = dimanche)"; alerte "réglage invalide"; exit 1; }
+[[ "$PART_CONTROLE" =~ ^([0-9]{1,2}(\.[0-9]+)?%|100%|[0-9]+/[0-9]+)$ ]] || { log "BACKUP_CHECK_SUBSET invalide : « $PART_CONTROLE » (ex. 5% ou 1/10)"; alerte "réglage invalide"; exit 1; }
 entier BACKUP_SAMPLE_FILES "$ECHANTILLON" 1000
 # Le mot de passe passe à restic par l'environnement de ce processus seulement (jamais affiché, jamais sur disque)
 export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"
 unset BACKUP_RESTIC_PASSWORD
 export RESTIC_CACHE_DIR="$RACINE/.cache-restic" RESTIC_PROGRESS_FPS=0.016 GOMAXPROCS="${GOMAXPROCS:-2}"
 
-if ! mkdir "$VERROU" 2>/dev/null; then
-  log "une sauvegarde est déjà en cours ($VERROU) ; abandon"; exit 1
+exec 9>>"$VERROU"
+if ! flock -n 9; then
+  log "une sauvegarde ou une restauration est déjà en cours ; abandon"; alerte "une sauvegarde ou une restauration est déjà en cours"; exit 1
 fi
+# Ancien verrou (dossier, avant le 23/12/2026) : resté en place après un arrêt brutal, il bloquait toutes les nuits suivantes
+rmdir "$RACINE/.verrou" 2>/dev/null || true
 
 # --- Destinations
 DEPOTS=()
 EXTERNES=0
 if [ -f "$EXTERNE/.wisal-externe" ]; then DEPOTS+=("$EXTERNE/wisal-restic"); EXTERNES=$((EXTERNES + 1)); fi
 if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
-  : "${BACKUP_S3_ENDPOINT:?BACKUP_S3_ENDPOINT manquant}" "${BACKUP_S3_ACCESS_KEY:?BACKUP_S3_ACCESS_KEY manquant}" "${BACKUP_S3_SECRET_KEY:?BACKUP_S3_SECRET_KEY manquant}"
+  if [ -z "${BACKUP_S3_ENDPOINT:-}" ] || [ -z "${BACKUP_S3_ACCESS_KEY:-}" ] || [ -z "${BACKUP_S3_SECRET_KEY:-}" ]; then
+    log "BACKUP_S3_BUCKET renseigné sans BACKUP_S3_ENDPOINT, BACKUP_S3_ACCESS_KEY et BACKUP_S3_SECRET_KEY"; alerte "destination S3 mal réglée"; exit 1
+  fi
   export AWS_ACCESS_KEY_ID="$BACKUP_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$BACKUP_S3_SECRET_KEY" AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-}"
   DEPOTS+=("s3:${BACKUP_S3_ENDPOINT%/}/$BACKUP_S3_BUCKET/$PREFIXE-restic"); EXTERNES=$((EXTERNES + 1))
 fi
@@ -183,7 +202,6 @@ find "$RACINE" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_RET
 
 # Journal : les 5 000 dernières lignes
 tail -n 5000 "$JOURNAL" > "$JOURNAL.tmp" && mv "$JOURNAL.tmp" "$JOURNAL"
-rmdir "$VERROU"
 trap - ERR
 if [ "$EXTERNES" -eq 0 ]; then
   log "ATTENTION : aucune destination hors du serveur (ni netcup Storage Space ni BACKUP_S3_BUCKET) ; dépôt local seulement"
@@ -192,3 +210,4 @@ if [ "$EXTERNES" -eq 0 ]; then
 fi
 date -u +%s > "$RACINE/.derniere-reussite"
 log "terminée : $STAMP ($EXTERNES destination(s) externe(s))"
+battement

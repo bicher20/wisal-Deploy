@@ -1,0 +1,6 @@
+# Fins de ligne LF sur tous les postes : un script, un Dockerfile ou un fichier de variables en CRLF (Git pour Windows,
+# core.autocrlf=true) échoue sous bash, dans une image ou dans Dokploy.
+*.sh eol=lf
+*.env eol=lf
+*.exemple eol=lf
+Dockerfile eol=lf

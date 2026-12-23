@@ -8,8 +8,9 @@ ACME_EMAIL=
 POSTGRES_PASSWORD=
 REDIS_PASSWORD=
 OPENFGA_PRESHARED_KEY=
-# Version de l'image API/worker publiée par la CI (sha complet du commit, ou latest). Retour arrière : remettre l'ancien sha
-WISAL_VERSION=latest
+# Version de l'image API/worker publiée par la CI : recopier WISAL_BACKEND_VERSION de versions.env (commit complet, 40
+# caractères), jamais « latest ». Obligatoire. Retour arrière : remettre l'ancien commit
+WISAL_VERSION=
 # Étiquette de l'image du site construite sur le VPS, et emplacement du dépôt wisal-front (relatif à secours-caddy/)
 WISAL_FRONT_VERSION=local
 WISAL_FRONT_DIR=../../wisal-front

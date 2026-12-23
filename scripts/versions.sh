@@ -5,21 +5,25 @@
 #   production → branche « production » ; recette → branche « recette ».
 # Dokploy (ou tout autre outil de déploiement) construit chaque application depuis cette branche. Ce script place
 # la branche exactement sur le commit noté dans le fichier de versions : déployer une version, c'est donc
-#   1) l'écrire dans le fichier (proposer), 2) la commiter dans wisal-deploy, 3) publier, 4) « Deploy » dans Dokploy.
+#   1) l'écrire dans le fichier (proposer), 2) la faire entrer dans main de wisal-deploy par une PR (pr), 3) publier,
+#   4) « Deploy » dans Dokploy. main est protégée : aucune action ne pousse directement dessus.
 #
 # Usage (depuis le dossier wisal-deploy, sur le poste de Marouane ; nécessite git et la commande gh connectée) :
 #   bash scripts/versions.sh etat      [--recette]                      compare le fichier et les branches sur GitHub
 #   bash scripts/versions.sh proposer  [--recette] [backend=REF] [front=REF] [admin=REF]
 #                                       écrit le fichier (REF par défaut : main ; étiquette, branche ou SHA acceptés)
 #   bash scripts/versions.sh proposer  --depuis-recette                  production = exactement ce qui a été testé en recette
+#   bash scripts/versions.sh pr        [--recette]                      envoie le fichier modifié dans une branche et ouvre la PR
+#                                       (vos autres fichiers et votre branche ne sont pas touchés)
 #   bash scripts/versions.sh publier   [--recette] [--sans-controle-ci]   place les branches sur les commits du fichier
 #   bash scripts/versions.sh publier   [--recette] --simulation           mêmes contrôles, affiche ce qui serait publié,
 #                                                                         n'écrit RIEN sur GitHub (code 0 si publiable)
 #   bash scripts/versions.sh retour    [--recette] [COMMIT]               remet le fichier tel qu'au déploiement précédent
-#                                                                         (ou tel qu'au COMMIT de wisal-deploy indiqué)
-# Garde-fous de « publier » : fichier commité ET poussé (l'état déployé est toujours tracé dans wisal-deploy),
-# commits complets (40 caractères), en production commits présents sur main et CI verte (statut « ci-locale » ou
-# contrôles GitHub Actions réussis). Codes de sortie : 0 succès, 1 refus ou erreur, 2 mauvaise utilisation.
+#                                                                         (ou tel qu'au COMMIT indiqué) ; ensuite : pr
+# Garde-fous de « publier » : fichier identique à celui de main sur GitHub (l'état déployé est toujours tracé),
+# commits complets (40 caractères), en production commits présents sur main, et CI verte : contrôles « qualite »,
+# « secrets » et « dependances » de GitHub Actions tous réussis, ou statut exact « ci-locale » ; un contrôle en échec,
+# quel qu'il soit, fait toujours refuser. Codes de sortie : 0 succès, 1 refus ou erreur, 2 mauvaise utilisation.
 # Outils : bash, git et gh (connecté par « gh auth login ») ; ni jq ni curl (gh filtre lui-même avec --jq).
 # Windows sans droits administrateur : scripts/versions.ps1 (Git portable + gh).
 # Guide : docs/09-deploiement.md § 11 (publier) et § 12 (retour arrière). Tests : tests/tester-versions.sh.
@@ -27,9 +31,13 @@ set -uo pipefail
 
 RACINE="$(cd "$(dirname "$0")/.." && pwd)"
 PROPRIETAIRE="${WISAL_GITHUB_PROPRIETAIRE:-bicher20}"
+DEPOT_DEPLOIEMENT="${WISAL_DEPOT_DEPLOIEMENT:-wisal-Deploy}"
 APPLIS=(backend front admin)
+# Contrôles exigés sur chaque commit publié (application GitHub Actions) ; à défaut, le seul statut de la CI locale
+CONTROLES_REQUIS="qualite secrets dependances"
+CONTEXTE_CI_LOCALE="ci-locale"
 
-aide() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+aide() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 erreur() { printf '✘ %s\n' "$*" >&2; }
 
 ACTION="${1:-}"; [[ $# -gt 0 ]] && shift
@@ -51,7 +59,11 @@ FICHIER="$RACINE/$FICHIER_NOM"
 
 depot() { echo "wisal-$1"; }
 variable() { echo "WISAL_$(echo "$1" | tr '[:lower:]' '[:upper:]')_VERSION"; }
-lire() { sed -n "s/^$(variable "$1")=//p" "$FICHIER" | head -n 1; }
+lire() { sed -n "s/^$(variable "$1")=//p" "$FICHIER" | tr -d '\r' | head -n 1; }
+option_env() { if [[ $ENV_NOM == recette ]]; then echo ' --recette'; fi; }
+actualiser_main() {
+  git -C "$RACINE" fetch -q origin main 2>/dev/null || { erreur "impossible de lire origin/main de wisal-deploy (git fetch)"; exit 1; }
+}
 ecrire() {
   local v; v="$(variable "$1")"
   local tmp; tmp="$(mktemp)"
@@ -82,13 +94,16 @@ sha_branche() {
 cmd_etat() {
   verifier_gh; verifier_fichier
   echo "Environnement : $ENV_NOM (fichier $FICHIER_NOM, branche « $BRANCHE »)"
-  local a ok=1 voulu actuel
+  local a ok=1 voulu actuel refus
   for a in "${APPLIS[@]}"; do
     voulu="$(lire "$a")"; actuel="$(sha_branche "$a")"
     if [[ "$actuel" == "$voulu" ]]; then echo "✔ $(depot "$a") : ${voulu:0:12} (branche à jour)"
-    elif [[ -z "$actuel" ]]; then echo "✘ $(depot "$a") : branche « $BRANCHE » absente → bash scripts/versions.sh publier$([[ $ENV_NOM == recette ]] && echo ' --recette')"; ok=0
-    else echo "✘ $(depot "$a") : fichier ${voulu:0:12}, branche ${actuel:0:12} → bash scripts/versions.sh publier"; ok=0; fi
+    elif [[ -z "$actuel" ]]; then echo "✘ $(depot "$a") : branche « $BRANCHE » absente → bash scripts/versions.sh publier$(option_env)"; ok=0
+    else echo "✘ $(depot "$a") : fichier ${voulu:0:12}, branche ${actuel:0:12} → bash scripts/versions.sh publier$(option_env)"; ok=0; fi
+    refus="$(refus_ci "$(depot "$a")" "$voulu")"
+    [[ -z "$refus" ]] || echo "⚠ $(depot "$a") : ${voulu:0:12} non publiable en l'état, $refus"
   done
+  echo "ℹ Branches GitHub seulement. Ce qui tourne vraiment se vérifie sur le serveur : wisal-doctor, section « Services »."
   [[ $ok == 1 ]] && echo "VERSIONS_A_JOUR" || return 1
 }
 
@@ -121,39 +136,101 @@ cmd_proposer() {
   if [[ $change == 1 ]]; then
     echo
     echo "Fichier $FICHIER_NOM mis à jour. Étapes suivantes :"
-    echo "  git add $FICHIER_NOM && git commit -m \"Versions $ENV_NOM : …\" && git push"
-    echo "  bash scripts/versions.sh publier$([[ $ENV_NOM == recette ]] && echo ' --recette')"
+    echo "  bash scripts/versions.sh pr$(option_env)        ouvre la PR (main est protégée)"
+    echo "  une fois la PR fusionnée : git pull && bash scripts/versions.sh publier$(option_env)"
   else
     echo "Rien à changer."
   fi
 }
 
-ci_verte() {
-  # Statut combiné (dont « ci-locale », publié par la CI locale) ou contrôles GitHub Actions, tous réussis
-  local dep="$1" sha="$2" etat conclusions
-  etat="$(api "repos/$PROPRIETAIRE/$dep/commits/$sha/status" --jq .state || true)"
-  [[ "$etat" == success ]] && return 0
-  conclusions="$(api "repos/$PROPRIETAIRE/$dep/commits/$sha/check-runs" --jq '[.check_runs[].conclusion] | map(. // "en_cours") | join(" ")' || true)"
-  [[ -n "$conclusions" ]] || return 1
-  local c; for c in $conclusions; do [[ "$c" == success || "$c" == skipped || "$c" == neutral ]] || return 1; done
-  return 0
+# Raison pour laquelle la CI d'un commit n'est pas verte ; n'écrit rien si elle l'est.
+refus_ci() {
+  local dep="$1" sha="$2" controles statuts nom appli etat rouges="" attente="" verts="|" locale=0 manquants=""
+  controles="$(api --paginate "repos/$PROPRIETAIRE/$dep/commits/$sha/check-runs?per_page=100" \
+    --jq '.check_runs[] | [.name, .app.slug, (if .status == "completed" then .conclusion else "en_cours" end)] | @tsv')" \
+    || { echo "contrôles illisibles sur GitHub"; return 0; }
+  statuts="$(api "repos/$PROPRIETAIRE/$dep/commits/$sha/status?per_page=100" --jq '.statuses[] | [.context, .state] | @tsv')" \
+    || { echo "statuts illisibles sur GitHub"; return 0; }
+  while IFS=$'\t' read -r nom appli etat; do
+    [[ -n "$nom" ]] || continue
+    case "$etat" in
+      # Seul GitHub Actions compte : une autre application peut poser un contrôle du même nom
+      success) if [[ "$appli" == github-actions ]]; then verts="$verts$nom|"; fi ;;
+      neutral|skipped) ;;
+      en_cours) attente="$attente $nom" ;;
+      *) rouges="$rouges $nom ($etat)" ;;
+    esac
+  done <<<"$controles"
+  while IFS=$'\t' read -r nom etat; do
+    [[ -n "$nom" ]] || continue
+    case "$etat" in
+      success) if [[ "$nom" == "$CONTEXTE_CI_LOCALE" ]]; then locale=1; fi ;;
+      pending) attente="$attente $nom" ;;
+      *) rouges="$rouges $nom ($etat)" ;;
+    esac
+  done <<<"$statuts"
+  [[ -z "$rouges" ]] || { echo "en échec :$rouges"; return 0; }
+  # CI locale : prévue quand GitHub Actions ne tourne pas ; des contrôles restés en attente ne la bloquent donc pas
+  [[ $locale == 0 ]] || return 0
+  for nom in $CONTROLES_REQUIS; do [[ "$verts" == *"|$nom|"* ]] || manquants="$manquants $nom"; done
+  [[ -z "$manquants" ]] || { echo "contrôle obligatoire absent ou non réussi :$manquants"; return 0; }
+  [[ -z "$attente" ]] || echo "encore en cours :$attente"
+}
+
+# Envoie le fichier de versions dans une branche neuve, partie de main, et ouvre la PR. La branche et les autres fichiers
+# de l'utilisateur ne sont pas touchés : le commit est construit à côté (index temporaire).
+cmd_pr() {
+  verifier_gh; verifier_fichier; actualiser_main
+  local contenu c index arbre commit branche titre="" corps="" a avant apres url
+  if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then echo "$FICHIER_NOM est déjà celui de main : aucune PR à ouvrir."; return 0; fi
+  contenu="$(git -C "$RACINE" hash-object -w --path="$FICHIER_NOM" "$FICHIER")" || { erreur "lecture de $FICHIER_NOM par git impossible"; exit 1; }
+  for c in $(git -C "$RACINE" log --format=%H -n 50 origin/main -- "$FICHIER_NOM"); do
+    if [[ "$(git -C "$RACINE" rev-parse "$c:$FICHIER_NOM" 2>/dev/null)" == "$contenu" ]]; then titre="Retour arrière des versions $ENV_NOM (état de ${c:0:12})"; break; fi
+  done
+  for a in "${APPLIS[@]}"; do
+    avant="$(git -C "$RACINE" show "origin/main:$FICHIER_NOM" | sed -n "s/^$(variable "$a")=//p" | tr -d '\r')"; apres="$(lire "$a")"
+    [[ "$avant" == "$apres" ]] || corps="$corps- $(depot "$a") : https://github.com/$PROPRIETAIRE/$(depot "$a")/compare/$avant...$apres"$'\n'
+    [[ "$avant" == "$apres" || "$titre" == Retour* ]] || titre="${titre:-Versions $ENV_NOM :} $a ${apres:0:12}"
+  done
+  titre="${titre:-Versions $ENV_NOM}"
+  index="$(mktemp)"; rm -f "$index"
+  if ! { GIT_INDEX_FILE="$index" git -C "$RACINE" read-tree origin/main \
+    && GIT_INDEX_FILE="$index" git -C "$RACINE" update-index --add --cacheinfo "100644,$contenu,$FICHIER_NOM" \
+    && arbre="$(GIT_INDEX_FILE="$index" git -C "$RACINE" write-tree)" \
+    && commit="$(git -C "$RACINE" commit-tree "$arbre" -p origin/main -m "$titre" -m "$corps")"; }; then
+    rm -f "$index"; erreur "commit impossible (git config user.name / user.email ?)"; exit 1
+  fi
+  rm -f "$index"
+  branche="versions/$ENV_NOM-$(date -u +%Y%m%d-%H%M%S)"
+  git -C "$RACINE" push -q origin "$commit:refs/heads/$branche" || { erreur "envoi de la branche $branche refusé"; exit 1; }
+  # Le contenu est sur GitHub : le fichier local reprend l'état commité, sinon le « git pull » d'après la fusion serait refusé
+  git -C "$RACINE" checkout -q HEAD -- "$FICHIER_NOM"
+  url="$(gh pr create --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --base main --head "$branche" --title "$titre" --body "$corps")" || {
+    erreur "branche $branche envoyée, mais la PR n'a pas pu être ouverte ; l'ouvrir ici : https://github.com/$PROPRIETAIRE/$DEPOT_DEPLOIEMENT/compare/main...$branche?expand=1"; exit 1; }
+  echo "✔ PR ouverte : $url ($titre)"
+  echo "Étapes suivantes :"
+  echo "  1. gh pr checks $url --watch                    attendre les contrôles (quelques minutes)"
+  echo "  2. gh pr merge $url --merge --delete-branch"
+  echo "  3. git pull && bash scripts/versions.sh publier$(option_env)"
+  echo "Urgence seulement (site en panne, contrôles bloqués) : gh pr merge $url --merge --admin, puis l'étape 3 (docs/09 § 12)."
+  echo "VERSIONS_PR_OUVERTE"
 }
 
 cmd_publier() {
   verifier_gh; verifier_fichier
   # 1. L'état publié doit être celui de wisal-deploy sur GitHub (traçabilité, retour arrière possible)
-  git -C "$RACINE" fetch -q origin main 2>/dev/null || { erreur "impossible de lire origin/main de wisal-deploy (git fetch)"; exit 1; }
+  actualiser_main
   [[ $SIMULATION == 1 ]] && echo "SIMULATION ($ENV_NOM) : contrôles réels, aucune écriture sur GitHub."
   if ! git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM" || ! git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM"; then
     if [[ $SIMULATION == 1 ]]; then
-      echo "⚠ $FICHIER_NOM diffère de la version poussée sur GitHub : la publication réelle le refusera tant qu'il n'est pas commité et poussé."
+      echo "⚠ $FICHIER_NOM diffère de la version poussée sur GitHub : la publication réelle le refusera tant que la PR (versions.sh pr) n'est pas fusionnée et récupérée (git pull)."
     else
-      erreur "$FICHIER_NOM diffère de la version poussée sur GitHub : git add $FICHIER_NOM && git commit && git push, puis relancer"
+      erreur "$FICHIER_NOM diffère de la version poussée sur GitHub (main) : bash scripts/versions.sh pr$(option_env), fusionner la PR, git pull, puis relancer"
       exit 1
     fi
   fi
   # 2. Contrôles avant de toucher à quoi que ce soit (tout ou rien)
-  local a dep sha refus=0
+  local a dep sha raison refus=0
   for a in "${APPLIS[@]}"; do
     dep="$(depot "$a")"; sha="$(lire "$a")"
     if [[ $ENV_NOM == production ]]; then
@@ -162,8 +239,9 @@ cmd_publier() {
         erreur "$dep : ${sha:0:12} n'est pas un commit de main (statut « ${statut:-introuvable} ») : la production ne reçoit que du code fusionné"; refus=1; continue
       fi
     fi
-    if [[ $SANS_CI == 0 ]] && ! ci_verte "$dep" "$sha"; then
-      erreur "$dep : CI non verte pour ${sha:0:12} (ni statut « ci-locale » ni contrôles GitHub réussis) ; --sans-controle-ci pour passer outre (à noter dans le commit)"; refus=1
+    if [[ $SANS_CI == 0 ]]; then
+      raison="$(refus_ci "$dep" "$sha")"
+      [[ -z "$raison" ]] || { erreur "$dep : CI non verte pour ${sha:0:12}, $raison ; --sans-controle-ci pour passer outre (raison à noter dans la PR)"; refus=1; }
     fi
   done
   [[ $refus == 0 ]] || { erreur "rien n'a été publié"; exit 1; }
@@ -194,8 +272,10 @@ cmd_publier() {
   if [[ ${#changes[@]} == 0 ]]; then echo "Branches déjà à jour : rien à redéployer."; echo "VERSIONS_PUBLIEES"; return 0; fi
   local suf=""; [[ $ENV_NOM == recette ]] && suf="-test"
   local compose=wisal; [[ $ENV_NOM == recette ]] && compose=wisal-recette
-  echo "À faire maintenant dans Dokploy (un à la fois, attendre « Done ») :"
-  for a in ${changes[@]+"${changes[@]}"}; do
+  # Ordre de mise en ligne : API et worker (avec les migrations), puis l'admin, puis le site
+  echo "À faire maintenant dans Dokploy, dans cet ordre (un à la fois, attendre « Done ») :"
+  for a in backend admin front; do
+    [[ " ${changes[*]} " == *" $a "* ]] || continue
     case "$a" in
       backend) echo "  - Compose « $compose » → Deploy (API : 10 à 30 s de coupure, migrations appliquées au démarrage)" ;;
       front) echo "  - Application « wisal-front$suf » → Deploy" ;;
@@ -209,27 +289,27 @@ cmd_publier() {
 cmd_retour() {
   verifier_fichier
   git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM" || { erreur "$FICHIER_NOM a des modifications non commitées"; exit 1; }
+  actualiser_main
   local cible="${ARGS[0]-}"
   if [[ -z "$cible" ]]; then
-    # Avant-dernier état du fichier dans l'historique de wisal-deploy
-    cible="$(git -C "$RACINE" log --format=%H -n 2 -- "$FICHIER_NOM" | sed -n 2p)"
+    # Avant-dernier état du fichier dans l'historique de main
+    cible="$(git -C "$RACINE" log --format=%H -n 2 origin/main -- "$FICHIER_NOM" | sed -n 2p)"
     [[ -n "$cible" ]] || { erreur "aucun état précédent de $FICHIER_NOM dans l'historique"; exit 1; }
   fi
   git -C "$RACINE" cat-file -e "$cible:$FICHIER_NOM" 2>/dev/null || { erreur "$FICHIER_NOM absent du commit $cible"; exit 1; }
   git -C "$RACINE" show "$cible:$FICHIER_NOM" >"$FICHIER"
-  if git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM"; then echo "Les versions sont déjà celles de ${cible:0:12} : rien à faire."; return 0; fi
-  git -C "$RACINE" --no-pager diff --no-color HEAD -- "$FICHIER_NOM" | grep -E '^[-+]WISAL_' || true
-  git -C "$RACINE" commit -q -m "Retour arrière des versions $ENV_NOM (état de ${cible:0:12})" -- "$FICHIER_NOM" \
-    || { erreur "commit impossible (git config user.name / user.email ?)"; exit 1; }
-  echo "✔ $FICHIER_NOM remis à l'état de ${cible:0:12} et commité."
-  echo "Étapes suivantes : git push, puis bash scripts/versions.sh publier$([[ $ENV_NOM == recette ]] && echo ' --recette') (contrôles identiques), puis Deploy dans Dokploy."
-  echo "Attention : si la version retirée contenait une migration de base incompatible (signalée dans sa PR), restaurer d'abord la sauvegarde (docs/09 § 13.4)."
+  if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then echo "Les versions sont déjà celles de ${cible:0:12} : rien à faire."; return 0; fi
+  git -C "$RACINE" --no-pager diff --no-color origin/main -- "$FICHIER_NOM" | grep -E '^[-+]WISAL_' || true
+  echo "✔ $FICHIER_NOM remis à l'état de ${cible:0:12} sur cet ordinateur (rien n'est encore envoyé)."
+  echo "Étapes suivantes : bash scripts/versions.sh pr$(option_env), fusionner la PR, git pull, bash scripts/versions.sh publier$(option_env), puis Deploy dans Dokploy."
+  echo "Attention : si la version retirée contenait une migration incompatible (signalée dans sa PR), publier d'abord cette ancienne version, puis restaurer la sauvegarde, et seulement ensuite Deploy (docs/09 § 12 et 13.4)."
   echo "VERSIONS_RETOUR_OK"
 }
 
 case "$ACTION" in
   etat) cmd_etat ;;
   proposer) cmd_proposer ;;
+  pr) cmd_pr ;;
   publier) cmd_publier ;;
   retour) cmd_retour ;;
   ""|aide|-h|--aide) aide; [[ -n "$ACTION" ]] || exit 2 ;;
