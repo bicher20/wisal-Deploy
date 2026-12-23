@@ -22,17 +22,21 @@ les machines GitHub, gratuites pour un dépôt public.
 - **Mettre Wisal en ligne la première fois** : suivre [docs/09-deploiement.md](docs/09-deploiement.md), partie
   « Mise en ligne en 10 étapes ». Chaque étape dit qui fait quoi, combien de temps, et se vérifie avec
   `bash scripts/wisal-doctor.sh` qui finit par **« WISAL PRÊT »** ou par la liste des corrections.
-- **Publier une nouvelle version** (5 minutes, § 11 du guide) :
+- **Publier une nouvelle version** (10 à 15 minutes, § 11 du guide ; `main` est protégée, tout passe par une PR) :
   ```bash
   git pull
   bash scripts/versions.sh proposer      # prend le dernier code validé des 3 applications
-  git add versions.env && git commit -m "Versions production : …" && git push
+  bash scripts/versions.sh pr            # ouvre la PR et affiche les commandes pour attendre ses contrôles et la fusionner
+  git pull                               # une fois la PR fusionnée
   bash scripts/versions.sh publier       # vérifie (code fusionné, CI verte) puis prépare la mise en ligne
   ```
   puis cliquer sur **Deploy** dans Dokploy pour les services indiqués.
-- **Revenir en arrière** (§ 12) : `bash scripts/versions.sh retour`, `git push`, `bash scripts/versions.sh publier`, Deploy.
+- **Revenir en arrière** (§ 12) : `bash scripts/versions.sh retour`, `pr`, fusion, `git pull`, `publier`, Deploy. API en panne
+  juste après un Deploy : `bash ~/preparer-api.sh --revenir` sur le serveur, environ une minute.
+- **Restaurer une sauvegarde** : § 13.4 du guide, à répéter en recette avant l'ouverture.
 - **Savoir ce qui est en ligne** : le fichier [`versions.env`](versions.env) (et son historique Git : qui a mis quoi en
-  ligne, et quand) ; `bash scripts/versions.sh etat` confirme que le serveur suit bien ce fichier.
+  ligne, et quand)  ; `bash scripts/versions.sh etat` confirme que
+  les branches GitHub suivent ce fichier, et `wisal-doctor` sur le serveur compare ce qui tourne vraiment.
 
 Prérequis sur l'ordinateur : `git`, [GitHub CLI](https://cli.github.com) connecté (`gh auth login`), bash (macOS,
 Linux, ou « Git Bash » sous Windows).
@@ -54,7 +58,8 @@ WISAL_ADMIN_VERSION=<commit>    →  wisal-admin@production   = <commit>  →  A
   `https://github.com/bicher20/wisal-backend.git#production` (jeton de lecture seule `WISAL_GITHUB_TOKEN`, transmis
   comme secret de construction) ; le site et l'admin sont des Applications Dokploy qui suivent la branche `production`.
 - Les branches `production` et `recette` ne reçoivent jamais de commit : seul `versions.sh publier` les déplace, après
-  avoir vérifié que `versions.env` est poussé, que chaque commit est sur `main` (production) et que sa CI est verte.
+  avoir vérifié que `versions.env` est celui de `main`, que chaque commit est sur `main` (production) et que les contrôles
+  `qualite`, `secrets` et `dependances` de GitHub Actions sont réussis.
 - Retour arrière = remettre `versions.env` dans un état précédent ; l'historique Git du fichier est le journal des
   mises en ligne.
 
@@ -116,7 +121,7 @@ versions.env, versions-recette.env   versions déployées (production, recette)
 dokploy/                             Compose Dokploy (prod et recette), env.exemple, routage Traefik, images
                                      postgres (PostGIS), statique (Caddy : media + tuiles), sauvegarde (restic)
 scripts/                             bootstrap-ubuntu.sh (serveur), wisal-doctor.sh (vérification), generer-secrets.sh,
-                                     installer-runner-github.sh, versions.sh
+                                     installer-runner-github.sh, versions.sh, preparer-api.sh (mise à jour de l'API)
 maps/, photon/                       carte de secours PMTiles (construite sur l'hôte) et géocodeur de secours
 secours-caddy/                       ancienne voie sans Dokploy (plan B, annexe A du guide)
 docs/                                09-deploiement.md (guide + annexes), sauvegardes.md, kit-deploiement.md,

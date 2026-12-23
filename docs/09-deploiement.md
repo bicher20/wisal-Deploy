@@ -127,7 +127,7 @@ bash /root/bootstrap-ubuntu.sh --dokploy --nfs-sauvegardes ADRESSE:/CHEMIN      
 ```
 `ADRESSE:/CHEMIN` = les données NFS de l'étape 3. **Sans fermer cette session**, ouvrir un second terminal et vérifier `ssh wisal@IP_DU_SERVEUR`. Puis, depuis votre ordinateur, copier l'outil de vérification sur le serveur :
 ```bash
-scp scripts/wisal-doctor.sh wisal@IP_DU_SERVEUR:~/
+scp scripts/wisal-doctor.sh scripts/preparer-api.sh scripts/epingler-umami.sh wisal@IP_DU_SERVEUR:~/
 ```
 
 **Vérification** (connecté en `wisal`) : `bash ~/wisal-doctor.sh --seulement systeme,sauvegarde` → ✔ pare-feu ufw, fail2ban, mises à jour automatiques, disque, **Storage Space monté** ; le seul ✘ attendu à ce stade est « Aucun Compose Dokploy » (créé à l'étape 7).
@@ -154,7 +154,7 @@ scp scripts/wisal-doctor.sh wisal@IP_DU_SERVEUR:~/
 **Qui** : Marouane. **Temps** : 20 minutes.
 
 1. Dokploy → **Git** → **GitHub** → *Personal Account* → **Create GitHub App** (`Dokploy-Wisal`) → **Install** → **Only select repositories** : `wisal-deploy`, `wisal-front`, `wisal-admin` (§ 6). Créer aussi le **jeton de lecture** `WISAL_GITHUB_TOKEN` (§ 6, 3 minutes).
-2. Sur votre ordinateur, dans le dossier `wisal-deploy` (cloné avec git) : `bash scripts/versions.sh publier` → crée la branche `production` des 3 dépôts sur les versions de `versions.env` (§ 11). Attendu : `VERSIONS_PUBLIEES`.
+2. Sur votre ordinateur, dans le dossier `wisal-deploy` (cloné avec git), une fois la version à mettre en ligne validée par vous (§ 11.2) : `bash scripts/versions.sh proposer`, `bash scripts/versions.sh pr`, fusionner la PR, `git pull`, puis `bash scripts/versions.sh publier` → crée la branche `production` des 3 dépôts sur ces versions (§ 11). Attendu : `VERSIONS_PUBLIEES`. Ne pas sauter `proposer` : `versions.env` contient encore les versions du 21/12, dont la CI est en échec, et `publier` les refuse.
 3. **Projects** → **Create Project** `Wisal`, puis dans ce projet (§ 7) :
    - **Compose** `wisal` : dépôt **`wisal-deploy`**, branche `main`, Compose Path `./dokploy/docker-compose.yml`, type Docker Compose, **Autodeploy désactivé**, onglet *Domains* vide ;
    - **Application** `wisal-front` : **App Name exactement `wisal-front`** (effacer le suffixe proposé), dépôt `wisal-front`, branche **`production`**, Build Type **Dockerfile** ; *Domains* vide ;
@@ -174,7 +174,9 @@ scp scripts/wisal-doctor.sh wisal@IP_DU_SERVEUR:~/
    - `RESEND_WEBHOOK_SECRET` : Resend → *Webhooks* → *Add endpoint* `https://api.wisal.ma/api/webhooks/resend`, événements `email.*` → *Signing secret* ;
    - `GOOGLE_CLIENT_ID`, `GOOGLE_MAPS_BROWSER_KEY`, `GOOGLE_PLACES_API_KEY` (et, dans Google Cloud, restriction de la clé serveur à **IP_DU_SERVEUR**) ;
    - `CMI_CLIENT_ID`, `CMI_STORE_KEY` : identifiants de **test** du CMI s'ils sont arrivés (sinon vides : paiement par carte désactivé) ;
-   - `BACKUP_ALERT_EMAIL` : votre adresse.
+   - `BACKUP_ALERT_EMAIL` et `SUPERVISION_ALERT_EMAIL` : votre adresse (de préférence hors `wisal.ma`) ;
+   - `BACKUP_PING_URL` : adresse du contrôle externe des sauvegardes, à créer en 5 minutes (§ 13.9).
+   `UMAMI_IMAGE` est déjà juste, les `BACKUP_S3_*` restent vides sauf si vous avez un second stockage (§ 13.2).
 3. **Application `wisal-front`** → *Environment* : *Build-time Arguments* et variables du § 8.2, avec le **bloc 2** du fichier de secrets (mêmes `API_INTERNAL_TOKEN` et `REVALIDATE_TOKEN` que le Compose).
 4. **Application `wisal-admin`** → *Build-time Arguments* du § 8.3.
 5. Ranger le fichier de secrets (2 copies hors ligne faites à l'étape 1) puis le **supprimer** de l'ordinateur.
@@ -186,7 +188,7 @@ scp scripts/wisal-doctor.sh wisal@IP_DU_SERVEUR:~/
 **Qui** : Marouane ; Claude relit la sortie de `wisal-doctor`. **Temps** : 45 minutes (dont 15 à 25 min de construction).
 
 1. **Compose `wisal` → Deploy** (5 à 10 min ; ClamAV met jusqu'à 5 min à démarrer). Suivre l'onglet *Deployments*.
-2. **`wisal-front` → Deploy**, attendre « Done », puis **`wisal-admin` → Deploy** (un à la fois).
+2. **`wisal-admin` → Deploy**, attendre « Done », puis **`wisal-front` → Deploy** (un à la fois ; ordre expliqué au § 11.3).
 3. Compose `wisal` → onglet *Docker* → conteneur `api` → *Terminal* (`sh`) :
    ```sh
    node dist/scripts/seed-legal.js                 # textes légaux FR + AR (v1 validée le 21/12/2026, sans bandeau) → SEED_LEGAL_OK
@@ -208,7 +210,7 @@ scp scripts/wisal-doctor.sh wisal@IP_DU_SERVEUR:~/
 4. Panneau netcup SCP → **instantané** « J0 ».
 5. Vérifications manuelles restantes du § 10 : SSL Labs (A/A+), carte Google sans erreur dans la console, paiement CMI de test, publication d'une annonce avec photo, dépôt d'un CV (antivirus).
 
-**Vérification** : les deux `wisal-doctor` (serveur et poste) se terminent par **« WISAL PRÊT »**. Wisal est en ligne. Ensuite : passage du CMI en production (§ 8.6), sonde externe (§ 14), recette `test.wisal.ma` (§ 18), runner GitHub (§ 19), cases du § 17.
+**Vérification** : les deux `wisal-doctor` (serveur et poste) se terminent par **« WISAL PRÊT »**. Wisal est en ligne. Ouvrir au public seulement avec la **sonde externe** du § 14.3 en place. Ensuite : passage du CMI en production (§ 8.6), recette `test.wisal.ma` (§ 18), runner GitHub (§ 19), cases du § 17.
 
 ---
 
@@ -458,7 +460,7 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `UMAMI_DB_PASSWORD` | mot de passe du rôle PostgreSQL `umami` (base dédiée `umami` de la mesure d'audience, aucun accès aux autres bases) | `scripts/generer-secrets.sh` | `5e0c…` (64 car.) |
 | `UMAMI_APP_SECRET` | secret d'Umami (signature de ses sessions et du sel des visites) | `scripts/generer-secrets.sh` | `a2f7…` |
 | `UMAMI_ADMIN_PASSWORD` | mot de passe du compte `admin` d'Umami (posé automatiquement par le service `umami-admin`) ; l'API s'en sert pour lire les chiffres de l'écran Statistiques ; connexion de l'équipe à `https://stats.wisal.ma` | `scripts/generer-secrets.sh` | `6b19…` |
-| `UMAMI_IMAGE` | image d'Umami **épinglée par empreinte** | `bash scripts/epingler-umami.sh` sur le serveur (§ 22) | `ghcr.io/umami-software/umami:3.5.1@sha256:…` |
+| `UMAMI_IMAGE` | image d'Umami **épinglée par empreinte** (valeur publique déjà juste dans `env.exemple`) | à ne changer que pour une mise à jour (§ 22.2) | `ghcr.io/umami-software/umami:3.5.1@sha256:…` |
 | `UMAMI_API_KEY` | facultatif : clé d'API Umami à la place du compte `admin` pour la lecture | Umami → Réglages → Clés d'API | vide |
 | `UMAMI_WEBSITE_ID` | facultatif : identifiant du site dans Umami (vide = trouvé ou créé par domaine) | Umami → Sites → wisal.ma | vide |
 | `UMAMI_DASHBOARD_URL` | facultatif : lien « Tableau Umami » de l'admin | défaut `https://stats.<domaine>` | (absente) |
@@ -474,8 +476,9 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `BACKUP_KEEP_DAILY` / `BACKUP_KEEP_WEEKLY` / `BACKUP_KEEP_MONTHLY` | rotation GFS : sauvegardes quotidiennes, hebdomadaires, mensuelles gardées | | `7` / `4` / `6` |
 | `BACKUP_CHECK_WEEKDAY`, `BACKUP_CHECK_SUBSET`, `BACKUP_SAMPLE_FILES` | vérification d'intégrité : jour (1 = lundi … 7 = dimanche), part des données relue, fichiers restaurés pour test | | `7`, `5%`, `20` |
 | `BACKUP_RETENTION_DAYS` / `BACKUP_REMOTE_RETENTION_DAYS` | ancien format age seulement : jours avant effacement des anciennes archives sur le serveur / à l'extérieur (13.8) | | `14` / `60` |
-| `BACKUP_ALERT_EMAIL` | destinataire des alertes d'échec de sauvegarde | adresse de Marouane | `alertes@exemple.ma` |
-| `SUPERVISION_ALERT_EMAIL` | destinataire(s) des alertes de la supervision (site, API, admin ou médias injoignables, lents ou certificat proche de l'échéance), séparés par des virgules ; envoi par le SMTP de Resend avec `RESEND_API_KEY` et l'expéditeur `EMAIL_FROM` ; **vide = aucune alerte** (recette) | adresse de Marouane, de préférence une boîte **hors** `wisal.ma` (§ 14) | `alertes@exemple.ma` |
+| `BACKUP_ALERT_EMAIL` | destinataire des alertes d'échec de sauvegarde ; vide = aucune alerte (✘ de `wisal-doctor` en production) | adresse de Marouane | vide |
+| `BACKUP_PING_URL` | adresse `https://` d'un contrôle externe, appelée après chaque sauvegarde réussie ; ce service prévient si elle se tait (§ 13.9). Transmise au seul service `sauvegarde`, jamais écrite dans le journal | service gratuit, § 13.9 | vide |
+| `SUPERVISION_ALERT_EMAIL` | destinataire(s) des alertes de la supervision (site, API, admin ou médias injoignables, lents ou certificat proche de l'échéance), séparés par des virgules ; envoi par le SMTP de Resend avec `RESEND_API_KEY` et l'expéditeur `EMAIL_FROM` ; **vide = aucune alerte** (recette) | adresse de Marouane, de préférence une boîte **hors** `wisal.ma` (§ 14) | vide |
 | `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_BUCKET`, `BACKUP_S3_PREFIX`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` | stockage externe S3 compatible | console du fournisseur choisi (section 13.2) ; clé limitée à ce seul bucket | `https://s3.exemple-fournisseur.eu`, `wisal-sauvegardes`… |
 | `EMAIL_REDIRECT_TO` | **recette seulement** : tous les e-mails vers cette adresse (objet « [Recette → destinataire d'origine] ») ; **vide en production** (`wisal-doctor` le signale sinon) | votre adresse (§ 18) | vide |
 | `DEMO_DATA_ALLOWED` | **recette seulement** : autorise `seed-demo-client` (toujours refusé sur l'adresse wisal.ma) | `true` en recette | `false` |
@@ -534,7 +537,7 @@ URLs à déclarer si la banque les demande : `https://api.wisal.ma/api/payments/
 ## 9. Premier déploiement (dans cet ordre)
 
 1. **Compose wisal → Deploy.** Dokploy clone le dépôt, construit l'API, la base, le serveur statique et la sauvegarde (5 à 10 min la première fois), puis démarre tout. Suivre les onglets *Deployments* et *Logs*. ClamAV met jusqu'à 5 min à devenir « healthy ». Au démarrage, le journal de l'API affiche `authz-sync : store … (créé), modèle … (nouvelle version publiée)` : les autorisations sont prêtes, rien à recopier.
-2. **wisal-front → Deploy**, puis **wisal-admin → Deploy** (3 à 6 min chacun ; un seul à la fois, la machine construit les images).
+2. **wisal-admin → Deploy**, puis **wisal-front → Deploy** (3 à 6 min chacun ; un seul à la fois, la machine construit les images).
 3. **Fichier Traefik** (section 7.4), s'il n'est pas encore en place. Les certificats arrivent en moins d'une minute.
 4. **Textes légaux** (obligatoires avant l'ouverture : l'inscription, l'acceptation des CGU et le paiement y renvoient) : Compose wisal → onglet *Docker* → conteneur `api` → *Terminal* (`sh`) →
    ```sh
@@ -583,26 +586,33 @@ URLs à déclarer si la banque les demande : `https://api.wisal.ma/api/payments/
 
 Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versions précises, notées dans `versions.env` du dépôt `wisal-deploy`. Chaque mise en ligne laisse ainsi une trace (qui, quand, quelles versions) et peut être annulée exactement.
 
-1. Le développeur fait la modification dans le bon dépôt, ouvre une PR ; la **CI doit être verte** (GitHub Actions, ou statut « ci-locale » tant qu'Actions est bloqué) ; il fusionne dans `main`.
+`main` de `wisal-deploy` est **protégée** (décision du 23/12/2026) : rien n'y entre sans PR ni contrôles verts, car Dokploy lit cette branche. `versions.env` change donc par une petite PR, que `versions.sh pr` prépare entièrement. Les branches `production` et `recette` des dépôts applicatifs ne sont pas concernées : seul `versions.sh publier` les déplace.
+
+1. Le développeur fait la modification dans le bon dépôt, ouvre une PR ; la **CI doit être verte** ; il fusionne dans `main`.
 2. Sur votre ordinateur, dans le dossier `wisal-deploy` (`git pull` d'abord) :
    ```bash
    bash scripts/versions.sh proposer            # versions.env ← dernier commit de main des 3 dépôts ; affiche les liens des changements
    # variantes : … proposer front=main (une seule appli) · … proposer backend=v1.4.0 (étiquette) · … proposer --depuis-recette
-   git add versions.env && git commit -m "Versions production : <résumé>" && git push
+   bash scripts/versions.sh pr                  # branche + PR ; affiche les commandes à recopier pour la suite
+   gh pr checks ADRESSE_DE_LA_PR --watch        # attendre les contrôles (quelques minutes)
+   gh pr merge ADRESSE_DE_LA_PR --merge --delete-branch
+   git pull
    bash scripts/versions.sh publier             # contrôles puis branche « production » de chaque dépôt → VERSIONS_PUBLIEES
    ```
-   `publier` refuse (sans rien toucher) si `versions.env` n'est pas poussé, si un commit n'est pas sur `main`, ou si sa CI n'est pas verte (`--sans-controle-ci` pour passer outre en connaissance de cause, à noter dans le commit). **Avant chaque publication** : `bash scripts/versions.sh publier --simulation` (mêmes contrôles, affiche les branches qui seraient créées ou déplacées, n'écrit rien sur GitHub ; `SIMULATION_OK`, code 1 si un contrôle échoue). Première publication : les branches `production` / `recette` n'existent pas encore, `etat` l'indique (« branche … absente ») et `publier` les crée (correctif du 22/12/2026 : auparavant, l'erreur 404 de GitHub était prise pour un commit et `publier` échouait).
+   `publier` refuse (sans rien toucher) si `versions.env` n'est pas celui de `main`, si un commit n'est pas sur `main` de son dépôt, ou si sa CI n'est pas verte. **CI verte** veut dire : les contrôles `qualite`, `secrets` et `dependances` de **GitHub Actions** sont présents et réussis ; à défaut, le statut exact `ci-locale` (CI locale, quand Actions ne tourne pas). Le statut d'un autre service ne compte jamais, et un contrôle en échec, quel qu'il soit, fait toujours refuser. `--sans-controle-ci` passe outre en connaissance de cause ; écrire la raison dans la PR. Cas prévu : revenir à un commit trop ancien pour avoir ces trois contrôles. **Avant chaque publication** : `bash scripts/versions.sh publier --simulation` (mêmes contrôles, rien n'est écrit sur GitHub ; `SIMULATION_OK`, code 1 si un contrôle échoue). Première publication : `etat` indique « branche … absente » et `publier` crée les branches.
 
    **Windows sans droits administrateur** (ni Docker ni WSL) : lanceur PowerShell `scripts/versions.ps1`, qui trouve le `bash.exe` de Git pour Windows (installation « pour moi seul » ou portable) et `gh`, puis lance `versions.sh` ; outils nécessaires : Git pour Windows et GitHub CLI (archives sans installation) — ni jq ni curl. `publier` et `retour` demandent de taper une confirmation (`PUBLIER PRODUCTION`, `RETOUR RECETTE`…) :
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 etat [-Recette]
    powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 proposer [-Recette] [-DepuisRecette] [backend=REF front=REF admin=REF]
+   powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 pr [-Recette]
    powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 publier [-Recette] -Simulation
    powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 publier [-Recette]
    powershell -ExecutionPolicy Bypass -File scripts\versions.ps1 retour [-Recette] [COMMIT]
    ```
    (`-ExecutionPolicy Bypass` ne vaut que pour la commande lancée.) Les contrôles du dépôt se lancent aussi sans Docker : `python tests/verifier-config.py` et `python tests/verifier-env-api.py --applis DOSSIER` passent en « MODE SANS DOCKER » (compose rendu par `tests/compose_sans_docker.py`, PyYAML) ; `tests/tester-supervision.sh` se limite alors aux contrôles statiques. Ce qui exige Docker (construction et lancement de l'image Gatus, `docker compose config`) reste vérifié par la CI, qui compare aussi les deux rendus.
-3. Dans Dokploy, cliquer sur **Deploy** des services que `publier` indique (seulement ceux qui ont changé) :
+3. Si l'API change : préparer la mise à jour sur le serveur (§ 11.1), l'ancienne API restant en ligne.
+4. Dans Dokploy, cliquer sur **Deploy** des services que `publier` indique (seulement ceux qui ont changé), **dans l'ordre API, admin, site** (§ 11.3) :
 
 | Changement dans… | Service à déployer | Coupure |
 |---|---|---|
@@ -612,23 +622,72 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
 | `wisal-deploy` : `dokploy/docker-compose.yml` ou variables | **wisal** (Compose) | 10 à 30 s |
 | `wisal-deploy` : `dokploy/traefik/wisal.yml` | recopier le fichier (7.4) | aucune |
 
-4. Suivre l'onglet *Deployments* (« Done ») puis vérifier la page concernée ; `bash scripts/versions.sh etat` → `VERSIONS_A_JOUR`.
-5. Avant une mise à jour importante de l'API (migration de base signalée dans la PR) : **instantané netcup** puis `wisal-sauvegarde`.
+5. Suivre l'onglet *Deployments* (« Done »), vérifier la page concernée, puis sur le serveur `bash ~/wisal-doctor.sh --seulement services` : il compare la version **qui tourne** à `versions.env`. `versions.sh etat` → `VERSIONS_A_JOUR` ne prouve que l'état des branches GitHub, pas qu'un Deploy a été fait.
+6. Avant une mise à jour importante de l'API (migration de base signalée dans la PR) : **instantané netcup** puis `wisal-sauvegarde`.
 
 Bonne pratique : passer d'abord par la recette (`proposer --recette`, `publier --recette`, Deploy des services `-test`, § 18), puis `proposer --depuis-recette` : la production reçoit exactement ce qui a été testé.
 
 Autodeploy : laisser **désactivé** partout (le clic sur Deploy après `publier` est le moment choisi de la mise en ligne).
 
+### 11.1 Préparer l'API avant le Deploy (migrations avant le nouveau code)
+
+Au Deploy, Docker arrête l'ancienne API, puis la nouvelle applique les migrations. Si la construction ou une migration échoue à ce moment, l'API reste coupée. Pour l'éviter, sur le serveur, après `publier` :
+
+```bash
+bash ~/preparer-api.sh              # recette : --recette
+```
+
+Le script garde l'image en service (`wisal-backend:precedente`), construit la nouvelle, puis applique ses migrations dans un conteneur à part. L'ancienne API répond pendant ce temps. `API_PREPAREE` : cliquer sur **Deploy**, la coupure se limite au redémarrage. Échec : rien n'a changé pour les visiteurs, ne pas cliquer sur Deploy.
+
+- **Migration additive** (nouvelles tables, colonnes ou valeurs, comme `0059_outbox_echecs`) : l'ancienne API et l'ancien worker continuent de fonctionner sur la base migrée. C'est le cas normal.
+- **Migration qui retire, renomme ou durcit** : le script s'arrête et la montre. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure.
+- Le script lit le Compose du **dernier** Deploy. Si `wisal-deploy` change aussi `docker-compose.yml`, ce changement n'arrive qu'au Deploy lui-même.
+- Un nettoyage des images par Dokploy (*Docker Cleanup*) peut effacer l'image gardée : ne pas le lancer entre la préparation et la vérification.
+
+Le script est essayé avec un faux Docker (`tests/tester-versions.sh`), pas encore sur un vrai serveur (§ 16).
+
+### 11.2 Première version à mettre en ligne (version candidate)
+
+`versions.env` et `versions-recette.env` déclarent encore les commits du 20 et du 21/12, dont la CI est en échec : `publier` les refuse. **La publication et la mise en ligne attendent l'accord écrit de Marouane** ; rien de ce qui suit n'a été exécuté.
+
+1. Toutes les corrections prévues sont fusionnées, `main` est vert dans les trois dépôts.
+2. `bash scripts/versions.sh proposer --recette`, `pr --recette`, fusion, `git pull`, `publier --recette --simulation`, puis **accord de Marouane** et `publier --recette`.
+3. Deploy de la recette dans l'ordre du § 11.3, puis essai complet sur `test.wisal.ma` (§ 10 et § 18). Une correction refait un tour depuis l'étape 1.
+4. `bash scripts/versions.sh proposer --depuis-recette` : la production reçoit exactement les commits essayés. `pr`, fusion, `git pull`, `publier --simulation`.
+5. **Accord de Marouane pour la mise en ligne**, puis `publier`, et Deploy dans l'ordre du § 11.3.
+6. `wisal-doctor` sur le serveur et depuis le poste : WISAL PRÊT.
+
+Ne jamais forcer les anciennes versions avec `--sans-controle-ci` : cette API n'a ni mesure d'audience, ni `/health/ready`, et ses textes légaux sont provisoires.
+
+### 11.3 Ordre de mise en ligne
+
+1. **Base** : migrations additives (`preparer-api.sh`), par exemple `0059_outbox_echecs`, avant le nouveau code.
+2. **API et worker** : Compose `wisal` → Deploy. Attendre `api` et `worker` « healthy » (jusqu'à 2 min pour le worker).
+3. **Admin** : `wisal-admin` → Deploy.
+4. **Site** : `wisal-front` → Deploy.
+
+L'ancien admin et l'ancien site tournent quelques minutes avec la nouvelle API : elle doit donc rester compatible avec eux. L'inverse n'est pas garanti : un site plus récent que l'API peut appeler une route absente. Quand une PR demande un autre ordre, elle le dit, et cet ordre l'emporte. Pour un **retour arrière**, suivre l'ordre inverse (site, admin, puis API), même si `publier` affiche toujours l'API en premier.
+
+**Sonde du worker** : elle suit le témoin de progression `/tmp/worker-sante` quand l'image le contient, sinon l'ancienne règle (processus présent). Ce dépôt et `wisal-backend` peuvent donc être livrés dans n'importe quel ordre, et un retour vers une ancienne API ne demande aucun réglage.
+
 ## 12. Retour arrière
 
-- **Revenir aux versions précédentes** (cas normal, 5 minutes) :
+- **API en panne juste après un Deploy** (le plus rapide, environ 1 minute, ni GitHub ni construction) : sur le serveur, `bash ~/preparer-api.sh --revenir`. La base n'est pas touchée : possible seulement si la migration était additive. Faire ensuite le retour des versions ci-dessous, sinon le prochain Deploy remettra la version retirée.
+- **Revenir aux versions précédentes** (cas normal, 10 à 15 minutes, contrôles de la PR compris) :
   ```bash
-  bash scripts/versions.sh retour              # versions.env ← état d'avant la dernière mise en ligne (commit automatique)
+  bash scripts/versions.sh retour              # versions.env ← état d'avant la dernière mise en ligne, sur votre ordinateur
   # ou : bash scripts/versions.sh retour <commit de wisal-deploy>   (n'importe quel état passé, voir git log versions.env)
-  git push && bash scripts/versions.sh publier # les branches « production » reculent sur les anciens commits
+  bash scripts/versions.sh pr                  # PR « Retour arrière des versions… » ; attendre les contrôles, fusionner
+  git pull
+  bash scripts/versions.sh publier             # les branches « production » reculent sur les anciens commits
   ```
   puis **Deploy** des services indiqués. Le modèle d'autorisation suit automatiquement (l'ancien contenu est republié comme version courante).
-- **Migration de base incompatible** dans la version retirée (rare, signalée dans la PR) : restaurer la sauvegarde faite juste avant (13.4) ou l'instantané netcup, **avant** le Deploy de l'ancienne API.
+- **Urgence, contrôles de la PR bloqués ou trop lents** : le propriétaire du dépôt peut fusionner **cette PR** sans attendre, avec `gh pr merge ADRESSE_DE_LA_PR --merge --admin` (ou sur GitHub, case « Merge without waiting for requirements to be met »). La trace reste dans la PR ; y écrire la raison. L'envoi direct sur `main` reste refusé, même dans ce cas. Puis `git pull` et `publier`, qui garde ses propres contrôles.
+- **Migration de base incompatible** dans la version retirée (rare, signalée dans la PR). L'ordre compte :
+  1. `versions.sh retour`, `pr`, fusion, `git pull`, `publier` : **l'ancienne version est publiée d'abord**. Sinon le Deploy final reconstruirait la nouvelle, qui rejouerait sa migration ;
+  2. arrêter les services et restaurer la sauvegarde faite juste avant la mise à jour (§ 13.4, étapes 2 à 6) ;
+  3. seulement ensuite, Deploy (§ 13.4, étape 7).
+  Ou l'instantané netcup pris avant la mise à jour, qui ramène tout le serveur : publier aussi l'ancienne version avant le premier Deploy qui suit.
 - **Site ou admin qui ne démarre pas** : Docker revient seul à la version précédente (Update Config 7.3), sans rien faire.
 - **Tout le serveur** : SCP netcup → restaurer l'**instantané** (retour complet en quelques minutes ; les données saisies depuis sont perdues).
 - **Variables** : remettre l'ancienne valeur dans l'onglet Environment → Deploy.
@@ -645,10 +704,12 @@ Le service **`sauvegarde`** du Compose fait chaque nuit (`BACKUP_TIME_UTC`, 03:3
 4. **rotation GFS** : 7 quotidiennes, 4 hebdomadaires, 6 mensuelles (`BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MONTHLY`), puis récupération de la place libérée (`prune`) ;
 5. **vérification d'intégrité hebdomadaire** (`BACKUP_CHECK_WEEKDAY`, 7 = dimanche) : `restic check` (structure) + relecture de `BACKUP_CHECK_SUBSET` (5 %) des données, différente chaque semaine, + **restauration test** de `BACKUP_SAMPLE_FILES` (20) fichiers tirés au hasard, comparés octet par octet aux originaux ;
 6. **journal** lisible `/sauvegardes/journal.log` (5 000 dernières lignes : fichiers nouveaux/modifiés, volume ajouté, photographies gardées, vérifications) ;
-7. en cas d'échec : e-mail à `BACKUP_ALERT_EMAIL`, et service « unhealthy » dans Dokploy si aucune sauvegarde complète depuis 26 h (y compris quand **aucune** destination externe n'est configurée) ;
+7. en cas d'échec : e-mail à `BACKUP_ALERT_EMAIL` (le journal note « alerte e-mail non envoyée » avec le code de réponse si Resend le refuse, par exemple quand le quota est atteint), silence du contrôle externe (§ 13.9), et service « unhealthy » dans Dokploy si aucune sauvegarde complète depuis 26 h (y compris quand **aucune** destination externe n'est configurée) ;
 8. double contrôle par l'application : chaque jour à 9 h 10, le worker lit le fichier témoin `/sauvegardes/.derniere-reussite` (variable `BACKUP_STATUS_FILE`, imposée par le compose) et alerte l'équipe (centre de notifications + e-mail, catégorie « Alertes de sauvegarde » de Paramètres → Notifications) si la dernière réussite a plus de 26 h (réglable dans Admin → Automatisations → « Contrôle des sauvegardes »). Le témoin n'est écrit que si **toutes** les étapes ont réussi (vérification hebdomadaire comprise) et qu'au moins une destination est hors du serveur.
 
-Sauvegarde et restauration sont testées automatiquement (vraie base PostgreSQL, vrai restic de la même version que l'image) : `RESTIC_BIN=/chemin/restic tests/tester-sauvegarde.sh` → incrémental (la 2e sauvegarde ne stocke que la différence), restauration exacte sur base vierge, mauvais mot de passe refusé, rotation, corruption détectée, refus de configuration.
+Sauvegarde et restauration sont testées automatiquement (vraie base PostgreSQL, vrai restic de la même version que l'image) : `RESTIC_BIN=/chemin/restic tests/tester-sauvegarde.sh` → incrémental (la 2e sauvegarde ne stocke que la différence), restauration exacte sur base vierge, mauvais mot de passe refusé, rotation, corruption détectée, refus de configuration, sauvegarde tuée en route, restauration sur une base déjà migrée plus loin.
+
+**Une seule sauvegarde ou restauration à la fois** : le verrou `/sauvegardes/.verrou-sauvegarde` est tenu par le système et tombe tout seul si le conteneur est arrêté ou tué. Il n'y a jamais de fichier à supprimer à la main (jusqu'au 23/12/2026, un arrêt brutal bloquait toutes les nuits suivantes).
 
 ### 13.0 Pourquoi restic (comparatif du 20/12/2026)
 
@@ -709,38 +770,63 @@ Dokploy → Compose wisal → terminal du conteneur **sauvegarde** :
 
 ### 13.4 Restaurer (pas à pas)
 
-Tout se fait depuis le serveur : le conteneur `sauvegarde` a restic, `pg_restore` 16, l'accès à la base et au Storage Space. Remplacer `latest` par l'identifiant court d'une photographie (`restic snapshots`) pour revenir à une date précise.
+Tout se fait sur le serveur avec la commande **`wisal-restauration`** du conteneur `sauvegarde` (décision du 23/12/2026). Elle restaure chaque base **à côté**, dans une base neuve, la contrôle, puis met les trois en place d'un seul coup. Un échec avant ce moment laisse la production telle quelle. L'ancienne procédure, `pg_restore` par-dessus la base existante, est **abandonnée** : après une migration plus récente que la sauvegarde, elle échouait en route, laissait un mélange de deux dates, sautait les autorisations, et l'API ne pouvait plus démarrer.
 
-1. **Instantané netcup** (si le serveur fonctionne encore).
-2. Repérer les noms exacts : `docker ps -a --format "{{.Names}}" | grep -E "postgres|sauvegarde|api"; docker volume ls --format "{{.Name}}" | grep storage` → conteneurs `PG`, `SAUV` et volume de fichiers `VOL_STORAGE`.
-3. Dokploy → Compose wisal → **Stop** ; puis relancer la base et la sauvegarde seulement : `docker start PG SAUV`.
-4. Restaurer les bases (le mot de passe est déjà dans l'environnement du conteneur ; sur un serveur neuf, voir 13.5) :
+Prévoir sur le disque une place libre égale à la taille des bases, jusqu'à l'étape 8.
+
+1. **Si la nouvelle version est la cause** : publier d'abord l'ancienne (`versions.sh retour`, `pr`, fusion, `git pull`, `publier`, § 12), **sans** Deploy. Règle générale : la version publiée ne doit jamais être plus ancienne que celle qui tournait au moment de la sauvegarde ; plus récente, elle applique ses migrations au démarrage.
+2. **Instantané netcup**, puis raccourcis pour la suite (à garder dans la même session SSH ; recette : terminer le motif par `-test`) :
    ```bash
-   docker exec -i SAUV sh -c 'export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD" R=/externe/wisal-restic
-     restic -r $R dump latest /sauvegardes/bases/wisal.dump   | pg_restore -d wisal   --clean --if-exists --no-owner &&
-     restic -r $R dump latest /sauvegardes/bases/openfga.dump | pg_restore -d openfga --clean --if-exists --no-owner'
+   P=$(docker ps -a --filter label=com.docker.compose.service=api --format '{{.Image}} {{.Label "com.docker.compose.project"}}' | awk '$1 == "wisal-backend:dokploy" { print $2 }')
+   c() { docker ps -aq --filter "label=com.docker.compose.project=$P" --filter "label=com.docker.compose.service=$1"; }
+   echo "$P"; docker exec "$(c sauvegarde)" wisal-restauration liste      # une ligne pour P, puis les photographies
    ```
-   Mesure d'audience (base `umami`, présente dans les photographies depuis le 22/12/2026) : même commande avec `/sauvegardes/bases/umami.dump` et `-d umami` (§ 22.4) ; sans elle, l'historique des statistiques reste celui d'avant la panne.
-5. Restaurer les fichiers (conteneur temporaire de la même image, sur le même volume, en root pour rétablir les propriétaires ; les fichiers absents de la sauvegarde sont retirés). Saisir d'abord le mot de passe dans le shell de l'hôte (il ne s'affiche pas et ne reste pas dans l'historique) : `read -rs BACKUP_RESTIC_PASSWORD; export BACKUP_RESTIC_PASSWORD`, puis :
+   Choisir l'identifiant d'une photographie **antérieure à l'incident**. Pas `latest` les yeux fermés : la sauvegarde de la nuit suivante contient déjà les données abîmées.
+3. **Arrêter ce qui écrit**, dans cet ordre ; PostgreSQL, Redis et `sauvegarde` restent allumés. Le site affiche des erreurs à partir d'ici.
    ```bash
-   docker run --rm -it --user 0:0 -e BACKUP_RESTIC_PASSWORD -v VOL_STORAGE:/donnees/storage -v /srv/wisal/externe:/externe:ro \
-     --entrypoint sh wisal-sauvegarde:dokploy -c 'export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"
-     restic -r /externe/wisal-restic restore latest --target / --include /donnees/storage --delete && chown -R 1000:1000 /donnees/storage'
-   unset BACKUP_RESTIC_PASSWORD
+   docker stop -t 40 $(c worker); docker stop $(c api) $(c umami) $(c openfga)
    ```
-6. Dokploy → Compose wisal → **Deploy** ; puis recréer les vignettes des photos (non sauvegardées) : terminal du service `api` → `node dist/scripts/stockage-reprise.js --appliquer` (idempotent) ; vérifications J0 n° 1, 2, 3 et 13.
-7. Contrôle : nombre d'annonces et d'utilisateurs dans l'admin cohérent avec la date de la sauvegarde.
+4. **Bases** `wisal`, `openfga` et `umami` (taper `RESTAURER` quand c'est demandé) :
+   ```bash
+   docker exec -it "$(c sauvegarde)" wisal-restauration bases --photographie IDENTIFIANT
+   ```
+   La commande refuse si un service est encore connecté, ou si la photographie est incomplète. Restaurer `wisal` et `openfga` **toujours ensemble** : comptes et droits doivent être de la même date. `umami` garde son propre rôle propriétaire (sans quoi l'écran Statistiques serait vide) ; une photographie d'avant le 22/12/2026 ne la contient pas, elle est alors laissée telle quelle.
+   Puis relancer la préparation de la base d'audience (rôle, mot de passe, accès fermés ; sans danger si tout est déjà en place), et vider Redis, dont les tâches en attente datent d'après la sauvegarde (planifications recréées au démarrage du worker ; les sessions sont dans la base, personne n'est déconnecté de ce fait) :
+   ```bash
+   docker start -a $(c umami-init)                                                # attendu : « base umami prête »
+   docker exec "$(c redis)" sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli flushall'   # attendu : OK
+   ```
+5. **Fichiers**, seulement s'ils sont perdus ou abîmés, ou si la base revient en arrière (sinon des annonces peuvent citer des photos absentes, et l'inverse). Le dépôt est monté en lecture seule, le volume en écriture ; ce qui a été ajouté depuis la photographie est retiré. Ne pas le faire à l'heure de la sauvegarde (03:30 UTC). Le mot de passe est repris du conteneur, sans s'afficher :
+   ```bash
+   VOL=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/donnees/storage"}}{{.Name}}{{end}}{{end}}' "$(c sauvegarde)")
+   DEPOT=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/externe"}}{{.Source}}{{end}}{{end}}' "$(c sauvegarde)")
+   IMG=$(docker inspect -f '{{.Config.Image}}' "$(c sauvegarde)"); echo "$VOL $DEPOT $IMG"      # trois valeurs non vides
+   BACKUP_RESTIC_PASSWORD=$(docker exec "$(c sauvegarde)" printenv BACKUP_RESTIC_PASSWORD) \
+     docker run --rm -it --user 0:0 -e BACKUP_RESTIC_PASSWORD -v "$VOL":/donnees/storage -v "$DEPOT":/externe:ro \
+     --entrypoint wisal-restauration "$IMG" fichiers --photographie IDENTIFIANT
+   ```
+6. **Contrôle avant redémarrage** : le nombre de tables et de lignes de chaque base est affiché à l'étape 4 et dans `/sauvegardes/journal.log`.
+7. **Redémarrer** : Dokploy → Compose `wisal` → **Deploy** (il démarre `openfga`, puis `api`, `worker` et `umami` dans le bon ordre, et applique les migrations de la version publiée). Puis `wisal-admin` et `wisal-front` si leur version a changé. Recréer les vignettes, non sauvegardées, si l'étape 5 a été faite : terminal du service `api` → `node dist/scripts/stockage-reprise.js --appliquer`. Vérifications J0 n° 1, 2, 3, 10 et 13 ; ouvrir une cession privée et l'écran Statistiques ; nombre d'annonces et de comptes cohérent avec la date choisie.
+8. **Quand tout est vérifié** : `docker exec -it "$(c sauvegarde)" wisal-restauration purger`. Les bases d'avant (`wisal_avant_…`) contiennent des données personnelles et prennent de la place : ne pas les garder. Puis `wisal-sauvegarde`.
 
-Un seul fichier perdu : `restic -r /externe/wisal-restic restore latest --target /tmp/r --include /donnees/storage/private/…` dans le conteneur `sauvegarde`, puis le recopier (le volume y est en lecture seule).
+**Copie S3** au lieu du Storage Space : ajouter `--depot s3` à `liste` et `bases` ; pour les fichiers, ajouter aussi à `docker run` les variables `-e BACKUP_S3_ENDPOINT -e BACKUP_S3_BUCKET -e BACKUP_S3_PREFIX -e BACKUP_S3_ACCESS_KEY -e BACKUP_S3_SECRET_KEY` (exportées avant dans la session).
 
-**Test mensuel sans toucher à la production** : étape 4 vers une base temporaire (`docker exec PG createdb -U wisal verif`, puis `-d verif` au lieu de `-d wisal`), comparer `docker exec PG psql -U wisal -Atc "select count(*) from users" verif` avec la même commande sur `wisal`, puis `docker exec PG dropdb -U wisal verif`.
+**Un seul fichier perdu** : dans le conteneur `sauvegarde`, `export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"; restic -r /externe/wisal-restic --no-lock restore latest --target /sauvegardes/extrait --include /donnees/storage/private/…`, le recopier avec `docker cp`, puis supprimer `/sauvegardes/extrait`.
+
+**Test mensuel, sans toucher à la production** : `docker exec "$(c sauvegarde)" wisal-restauration essai` restaure les trois bases dans des bases temporaires, compare le nombre de lignes de chaque table avec la production, affiche la durée, puis efface tout. Aucun service à arrêter. Noter la date et la durée.
+
+**Répétition du 23/12/2026** (poste de développement, PostgreSQL 16.16 et restic 0.18.1, noms réels des bases) : base `wisal` créée par les 59 vraies migrations jusqu'à `0058`, PostGIS et 134 clés étrangères compris, 40 000 comptes, 200 000 lignes de journal ; vraie base OpenFGA 1.18.1 ; base `umami` avec son rôle, 150 000 visites. Sauvegarde, migration `0059`, comptes modifiés, droit supprimé, visites effacées, puis restauration des trois bases : **148 s** sur un poste très chargé, comptes identiques octet par octet, droits relus par OpenFGA, statistiques lisibles par le rôle `umami`, migration `0059` rejouée sans erreur. Les commandes `docker` de ce paragraphe et la durée réelle sur le serveur restent à vérifier (§ 16).
 
 ### 13.5 Restaurer sur un serveur neuf (perte totale)
 
-1. Sections 2 à 8 sur le nouveau serveur avec **les mêmes** valeurs de variables (en particulier `JWT_SECRET`, `TOKEN_PEPPER`, `POSTGRES_PASSWORD` ; elles figurent aussi dans la sauvegarde du panneau Dokploy si elle est configurée) et `BACKUP_RESTIC_PASSWORD` = **la copie hors ligne de Marouane**.
-2. Panneau netcup → Storage Space : autoriser l'**IP du nouveau serveur**, puis `bootstrap-ubuntu.sh --nfs-sauvegardes ADRESSE:/chemin` (même partage : le dépôt `wisal-restic` y est). Si le Storage Space est perdu aussi : la copie S3 (variables `BACKUP_S3_*`, dépôt `s3:…/wisal-restic`).
-3. Premier Deploy du Compose, **sans lancer de sauvegarde** avant la restauration, puis 13.4 étapes 2 à 7 (le store d'autorisations restauré est retrouvé par son nom « wisal »), puis wisal-front, wisal-admin, fichier Traefik, et enfin DNS vers la nouvelle IP.
-4. Sans serveur du tout (lecture depuis un ordinateur) : installer restic (`winget install restic.restic`, `brew install restic`), récupérer le dossier `wisal-restic` (S3 : `restic -r s3:https://ENDPOINT/BUCKET/wisal-restic`), puis `restic -r CHEMIN snapshots` / `dump` / `restore` comme ci-dessus.
+1. Sections 2 à 8 sur le nouveau serveur avec **les mêmes** valeurs de variables (en particulier `JWT_SECRET`, `TOKEN_PEPPER`, `UMAMI_APP_SECRET`, `UMAMI_ADMIN_PASSWORD` ; elles figurent aussi dans la sauvegarde du panneau Dokploy si elle est configurée) et `BACKUP_RESTIC_PASSWORD` = **la copie hors ligne de Marouane**.
+2. Panneau netcup → Storage Space : autoriser l'**IP du nouveau serveur**, puis `bootstrap-ubuntu.sh --nfs-sauvegardes ADRESSE:/chemin` (même partage : le dépôt `wisal-restic` y est). Si le Storage Space est perdu aussi : la copie S3 (variables `BACKUP_S3_*`, option `--depot s3`).
+3. **Version publiée** : celle qui tournait à la date de la sauvegarde, ou une plus récente, jamais une plus ancienne (historique de `versions.env`). Corriger au besoin par `versions.sh` (§ 12) avant le Deploy.
+4. Premier **Deploy** du Compose : il crée les bases vides, le rôle `umami` (service `umami-init`) et le volume des fichiers. **Ne pas lancer de sauvegarde** et restaurer avant 03:30 UTC : une sauvegarde de cette base vide deviendrait la photographie la plus récente. Si c'est arrivé, choisir l'identifiant de la précédente avec `wisal-restauration liste`.
+5. § 13.4 étapes 2 à 8, **fichiers compris** ; l'étape Redis est sans effet sur un serveur neuf. Le store d'autorisations restauré est retrouvé par son nom « wisal » au redémarrage de l'API ; ne rien saisir dans `OPENFGA_STORE_ID`.
+6. `wisal-admin` → Deploy, `wisal-front` → Deploy, fichier Traefik, `wisal-doctor` avec l'IP du serveur, et enfin DNS vers la nouvelle IP.
+
+Sans serveur du tout (lecture depuis un ordinateur) : installer restic (`winget install restic.restic`, `brew install restic`), récupérer le dossier `wisal-restic` (S3 : `restic -r s3:https://ENDPOINT/BUCKET/wisal-restic`), puis `restic -r CHEMIN snapshots`, `dump` ou `restore`.
 
 ### 13.6 Changer le mot de passe (rotation, fuite, départ d'un détenteur)
 
@@ -756,11 +842,22 @@ Dans `dokploy/sauvegarde/Dockerfile` : `RESTIC_VERSION` et les deux empreintes `
 
 Les dossiers horodatés `AAAAMMJJ-HHMMSS` (fichiers `.age`) déjà présents restent restaurables avec la clé privée age (procédure dans l'historique Git de ce fichier) et sont effacés automatiquement après `BACKUP_RETENTION_DAYS` (14) jours sur le serveur et `BACKUP_REMOTE_RETENTION_DAYS` (60) jours sur le Storage Space. Garder la clé privée age jusqu'à cette date, puis la détruire. Une copie S3 de l'ancien format (rclone) n'est plus nettoyée automatiquement : supprimer le préfixe `wisal/` du bucket après 60 jours.
 
+### 13.9 Contrôle externe (obligatoire avant l'ouverture)
+
+Les alertes de sauvegarde, de la supervision et du worker partent toutes du serveur, par Resend. Si le serveur ou Resend tombe, ou si le quota d'e-mails est atteint (partagé avec la recette), personne n'est prévenu. Un contrôle externe fonctionne à l'envers : la sauvegarde l'appelle quand elle a **réussi**, et c'est lui qui écrit s'il n'entend plus rien.
+
+1. Créer un compte sur un service de ce type, par exemple [Healthchecks.io](https://healthchecks.io) (logiciel libre, offre gratuite ; vérifier à l'inscription qu'elle convient à un site commercial), avec votre adresse hors `wisal.ma`.
+2. Ajouter un contrôle « Wisal sauvegarde » : période **1 jour**, délai de grâce **3 heures**.
+3. Copier son adresse `https://…` dans Dokploy → Compose `wisal` → *Environment* → `BACKUP_PING_URL`, puis Deploy. Qui connaît cette adresse peut simuler une réussite : ne pas la publier.
+4. Lancer `wisal-sauvegarde` : le journal écrit « contrôle externe prévenu de la réussite » et le service passe au vert.
+
+L'appel ne transmet aucune donnée de Wisal. S'il échoue, la sauvegarde reste valable et le journal le note.
+
 ## 14. Journaux, supervision, mises à jour
 
 - **Journaux** : chaque service → onglet *Logs* (rotation 5 × 10 Mo par conteneur). *Monitoring* : mémoire et CPU.
 - **Supervision sur le serveur** : service `supervision` du Compose (détails ci-dessous, § 14.1 à 14.4).
-- **Sonde externe** (hors du serveur) : indispensable en complément, voir § 14.3 ; et alerte disque à 80 % (§ 14.4).
+- **Sonde externe** (hors du serveur) : **obligatoire avant l'ouverture**, voir § 14.3 et § 13.9 ; et alerte disque à 80 % (§ 14.4).
 - **Mises à jour de Dokploy** : Web Server → *Updates* → lire les notes de version → mettre à jour **après un instantané netcup**, hors heures de pointe. Une fois par mois.
 - **Système** : correctifs de sécurité automatiques ; redémarrer après les mises à jour du noyau (`sudo reboot` après instantané), un dimanche matin : tous les services redémarrent seuls.
 
@@ -780,6 +877,11 @@ Les dossiers horodatés `AAAAMMJJ-HHMMSS` (fichiers `.age`) déjà présents res
 | media | `https://media.wisal.ma/sante` (route fixe du serveur `statique`, réponse « ok ») | code 200, corps « ok », < 1,5 s, certificat > 10 jours |
 | api-interne | `http://api:4000/health/live` (réseau interne du Compose, sans Traefik) | code 200, < 1 s |
 | api-pret | `http://api:4000/health/ready` (réseau interne) : base (`select 1`), Redis (`PING`), retard de l'outbox OpenFGA | code 200, corps `status` = `ok`, < 2 s |
+| worker | même adresse, état `checks.worker` | différent de `ko` (alerte après 5 minutes) |
+| droits | même adresse, état `checks.outbox_echecs` | ni `a_traiter` ni `ko` (alerte après 5 minutes) |
+| antivirus | port de ClamAV, `clamav:3310` | connexion acceptée (alerte après 10 minutes : ClamAV charge ses signatures pendant 5 minutes au démarrage) |
+
+**worker rouge** : le worker ne s'est pas déclaré actif depuis 3 minutes (e-mails, codes de connexion, tâches planifiées). Il se relance seul après 15 minutes de blocage ; sinon Logs puis *Restart* du service `worker`. **droits rouge** : un droit d'accès n'a pas pu être appliqué après plusieurs essais ; terminal du service `api` → `node dist/scripts/outbox.js lister`, puis `rejouer` ou `acquitter`. Un seul e-mail par incident, la sonde redevient verte une fois la liste traitée. **antivirus rouge** : tous les dépôts de documents sont refusés. Avec une API antérieure au 23/12/2026, qui n'expose pas les deux premiers états, ces sondes restent vertes : elles ne disent alors rien du worker.
 
 Lecture : **api rouge et api-interne verte** = problème de Traefik, de DNS ou de certificat ; **les deux rouges** = l'API elle-même (Dokploy → Compose → *Logs* du service `api`). **api-pret rouge seule** (22/12/2026) : l'API répond mais une dépendance manque ; la sonde ne dit pas laquelle (réponse volontairement sans détail sensible) : `https://api.wisal.ma/health/ready` (navigateur, ou `wisal-doctor` qui cite les vérifications en échec) répond `{"status":"degraded","checks":{"database":"ok|ko","redis":"ok|ko","outbox":"ok|ko|en_retard"}}`. `outbox: en_retard` = un message de droits OpenFGA attend depuis plus de `HEALTH_OUTBOX_MAX_LAG_S` secondes (300 par défaut) : **worker arrêté** ou OpenFGA injoignable (Logs des services `worker` et `openfga`). Si Redis est en panne, l'API continue de servir la lecture publique (limites de tentatives suspendues et journalisées), mais refuse la connexion et les codes de vérification en 503 (décision du 22/12/2026, `wisal-backend/docs/00-decisions.md`). En recette, les mêmes sondes visent `test.`, `api-test.`, `admin-test.` et `media-test.wisal.ma` (adresses de `dokploy/recette/env.exemple`). Le seuil de 10 jours sur le certificat laisse le temps d'agir : Traefik renouvelle 30 jours avant l'échéance.
 
@@ -804,11 +906,17 @@ L'adresse change à chaque redéploiement : refaire l'étape 1. Si la recette to
 
 Gatus tourne **sur le serveur qu'il surveille**. Il ne voit donc pas : une **panne complète** du serveur (arrêt, noyau, disque plein qui bloque Docker, incident netcup) — il tombe avec le reste et ne peut rien envoyer ; une **coupure réseau** du centre de données ou un problème de **DNS public / Cloudflare** — il joint le serveur par l'intérieur (même machine) et peut répondre « tout va bien » alors que personne d'autre n'y accède ; le **pare-feu netcup** (SCP) mal réglé ; une panne de **Resend** (pas d'alerte). Il reste utile pour la lenteur, une API arrêtée, un conteneur qui redémarre en boucle, un certificat qui ne se renouvelle pas.
 
-**Complément gratuit, hors du serveur (à mettre en place à J0)** : un service de sonde hébergé avec une offre gratuite (par exemple [Better Stack Uptime](https://betterstack.com/uptime) ou [UptimeRobot](https://uptimerobot.com) ; **vérifier à l'inscription** que l'offre gratuite autorise un site commercial et envoie des e-mails) avec deux sondes HTTPS toutes les 3 à 5 minutes : `https://wisal.ma` et `https://api.wisal.ma/health/live`, alerte vers la même adresse que `SUPERVISION_ALERT_EMAIL`. Aucune installation, aucun secret Wisal à confier. Les deux se complètent : la sonde externe détecte « Wisal injoignable depuis Internet », Gatus indique quel maillon est en cause.
+**Complément gratuit, hors du serveur (obligatoire avant l'ouverture)** : un service de sonde hébergé avec une offre gratuite (par exemple [Better Stack Uptime](https://betterstack.com/uptime) ou [UptimeRobot](https://uptimerobot.com) ; **vérifier à l'inscription** que l'offre gratuite autorise un site commercial et envoie des e-mails) avec deux sondes HTTPS toutes les 3 à 5 minutes : `https://wisal.ma` et `https://api.wisal.ma/health/live`, alerte vers la même adresse que `SUPERVISION_ALERT_EMAIL`. Aucune installation, aucun secret Wisal à confier. Les deux se complètent : la sonde externe détecte « Wisal injoignable depuis Internet », Gatus indique quel maillon est en cause.
 
 ### 14.4 Disque
 
 Gatus ne mesure pas le disque. `wisal-doctor` (§ 20) contrôle l'occupation du disque **quand on le lance**, sans alerte automatique : l'alerte disque à 80 % reste à mettre en place (point ouvert de la recette, § 17).
+
+### 14.5 Images externes et processeurs (chaque mois)
+
+Toutes les images externes (PostGIS, Redis, OpenFGA, ClamAV, Caddy, PostgreSQL, Umami, Gatus) sont épinglées par **empreinte** : deux Deploy de la même version donnent les mêmes images. En contrepartie, leurs correctifs de sécurité n'arrivent plus seuls. Une fois par mois : pour chaque ligne `image:` ou `FROM` portant `@sha256:`, lire la nouvelle empreinte (`docker buildx imagetools inspect redis:7.4-alpine --format '{{.Manifest.Digest}}'`, ou l'onglet *Tags* de Docker Hub), la remplacer dans `dokploy/` et `secours-caddy/`, ouvrir une PR, essayer en recette, puis Deploy après une sauvegarde. Changer de version majeure de PostgreSQL ou de Redis n'est pas une mise à jour mensuelle. Les signatures de ClamAV, elles, se mettent à jour toutes seules. Les images de l'API, du site et de l'admin partent de `node:22`, non épinglée, dans leurs propres dépôts.
+
+Limites de processeur (8 cœurs) : `api` 3, `worker` 2, `clamav` 2, `sauvegarde` 2. À ajuster après mesure (`docker stats`).
 
 ## 15. Carte de secours et Photon (facultatif, par l'intégrateur)
 
@@ -830,7 +938,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 7. La limite de débit du site (50/s, pointes 150) ne gêne pas une navigation normale (sinon augmenter `average`/`burst` dans `wisal.yml`).
 8. Mesures réelles de mémoire (`docker stats`) pour ajuster les limites.
 9. La construction de l'API depuis le dépôt privé (`context: https://github.com/bicher20/wisal-backend.git#production` + secret `GIT_AUTH_TOKEN`) réussit dans Dokploy (onglet *Deployments* du Compose : la ligne `load git source` doit aboutir). En cas de refus d'authentification : vérifier `WISAL_GITHUB_TOKEN` (expiré ? accès à `wisal-backend` ? *Contents : Read-only*), puis la version de Docker du serveur (BuildKit ≥ 0.13). Contournement provisoire : dans Dokploy, faire pointer le Compose sur un fichier où `build.context` est un dossier cloné sur le serveur (`/opt/wisal/wisal-backend`, mis sur la branche `production`), à signaler à l'équipe.
-10. **Supervision** (validée hors serveur : image construite et lancée avec le même durcissement par la CI, `tests/tester-supervision.sh`) : le service `supervision` est *healthy* ; depuis le tableau de bord (tunnel, § 14.2), les 6 sondes sont vertes. Les sondes HTTPS passent par l'adresse publique **depuis le serveur lui-même** : si elles échouent toutes (délai dépassé) alors que le site répond depuis l'extérieur, le retour vers sa propre IP publique (« hairpin ») est bloqué ; la sonde interne `api-interne` reste alors seule valable, à signaler à l'équipe.
+10. **Supervision** (validée hors serveur : image construite et lancée avec le même durcissement par la CI, `tests/tester-supervision.sh`) : le service `supervision` est *healthy* ; depuis le tableau de bord (tunnel, § 14.2), les 9 sondes sont vertes. Les sondes HTTPS passent par l'adresse publique **depuis le serveur lui-même** : si elles échouent toutes (délai dépassé) alors que le site répond depuis l'extérieur, le retour vers sa propre IP publique (« hairpin ») est bloqué ; la sonde interne `api-interne` reste alors seule valable, à signaler à l'équipe.
 11. Si la liste d'IP de l'admin (`wisal-admin-ip`) est restreinte, la sonde `admin` reçoit 403 : ajouter l'adresse sous laquelle Traefik voit le serveur (lue dans le journal d'accès de Traefik ou testée avec `curl -sI https://admin.wisal.ma` depuis le serveur) ou accepter cette sonde en rouge.
 12. Alerte de bout en bout : arrêter le service `api` (Dokploy → Compose → *Stop* sur `api`, hors heures de pointe) ; un e-mail « api: Alert triggered » doit arriver à `SUPERVISION_ALERT_EMAIL` en 3 à 4 minutes (sinon : journal du service `supervision`, ligne `configuredProviders=[email]` au démarrage, et quota Resend), puis « Alert resolved » après le redémarrage.
 13. Mémoire réelle du service `supervision` (`docker stats`), à comparer à la limite de 128 Mo.
@@ -838,6 +946,12 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 15. Sonde `api-pret` (`/health/ready`, 22/12/2026) : verte une fois l'API déployée à une version qui contient la route (avant : 404, sonde rouge). Arrêter le service `worker` puis créer un droit (ex. ajout d'un membre) : la sonde passe au rouge (`outbox` en retard) après `HEALTH_OUTBOX_MAX_LAG_S` (300 s) + 3 minutes, puis revient au vert au redémarrage du worker. Le comportement de l'API quand Redis est arrêté (lecture servie, connexion refusée en 503) est testé en CI avec un Redis simulé, pas sur le serveur.
 
 16. Mesure d'audience : les services `umami-init` (base `umami`) puis `umami-admin` (mot de passe administrateur) se terminent en « exited (0) » ; `umami` est « healthy » ; `https://stats.wisal.ma` demande la connexion Cloudflare Access ; `https://stats.wisal.ma/api/send` répond 403 ou la page Access ; l'écran Statistiques de l'admin affiche des chiffres après une visite du site (non testé ici : image Umami non téléchargeable dans l'environnement de développement).
+
+17. Restauration (§ 13.4) : la suite complète en **recette**, commandes `docker` comprises, avec la durée ; `wisal-restauration essai` en production ; droits du Storage Space pour la lecture par root (étape 5 : un partage NFS avec *root squash* peut refuser ; copier alors d'abord le dossier `wisal-restic` sur le serveur, avec l'utilisateur 1000).
+18. `preparer-api.sh` (§ 11.1) en recette : construction, migration, image gardée, `--revenir` ; lecture de `/etc/dokploy/compose/…` et de son `.env` par l'utilisateur `wisal` (sinon `sudo`) ; une migration volontairement fausse doit laisser l'ancienne API en ligne.
+19. Sonde du worker : `healthy` en moins de 2 minutes après un Deploy ; `docker exec … ls -l /tmp/worker-sante` montre une heure récente ; `docker stop` du worker dure moins de 35 s et finit sans arrêt forcé.
+20. Sondes `worker`, `droits` et `antivirus` vertes, et contrôle externe des sauvegardes (§ 13.9) au vert après la première nuit, puis en alerte si l'on suspend la sauvegarde un jour.
+21. Fusion d'urgence d'une PR par `--admin` avec la protection de `main` : à essayer une fois, à froid.
 
 ## 17. Recette (cocher avant la mise en ligne)
 
@@ -855,8 +969,11 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 - [ ] Vérifications J0 1 à 22 passées (SSL Labs A/A+, Resend, carte Google, CMI test, sauvegarde externe, restauration)
 - [ ] Restriction IP ajoutée à la clé Google « serveur »
 - [ ] Mot de passe des sauvegardes (`BACKUP_RESTIC_PASSWORD`) en 2 copies hors ligne ; `wisal-sauvegarde --verifier` réussi ; sauvegarde du panneau Dokploy configurée (si S3)
-- [ ] Supervision : service `supervision` *healthy*, 6 sondes vertes (tableau de bord par tunnel SSH, § 14.2), `SUPERVISION_ALERT_EMAIL` renseignée et alerte de test reçue puis résolue (§ 16 n° 12)
-- [ ] Sonde externe (hors du serveur, § 14.3) et alerte disque
+- [ ] Supervision : service `supervision` *healthy*, 9 sondes vertes (tableau de bord par tunnel SSH, § 14.2), `SUPERVISION_ALERT_EMAIL` renseignée et alerte de test reçue puis résolue (§ 16 n° 12)
+- [ ] **Obligatoire** : sonde externe du site et de l'API (hors du serveur, § 14.3), alerte de test reçue
+- [ ] **Obligatoire** : contrôle externe des sauvegardes (`BACKUP_PING_URL`, § 13.9), au vert
+- [ ] Restauration complète répétée en recette (§ 13.4), durée notée
+- [ ] Alerte disque
 - [ ] Déclaration CNDP (transfert vers l'Allemagne) ; numéros des récépissés CNDP ajoutés à la politique de confidentialité ; ICE et IF renseignés (Paramètres › Société et contact) ; relecture d'avocat (points prioritaires : `wisal-backend/docs/legal/NOTE-VALIDATION.md`)
 - [ ] Paiement CMI passé en production (section 8.6) : paiement réel puis remboursement
 - [ ] Durée de conservation du journal des e-mails validée par le conseil (Paramètres → `emails.retentionMonths`, 12 mois par défaut)
@@ -886,11 +1003,11 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 1. Secrets : `bash scripts/generer-secrets.sh --recette` (valeurs **différentes** de la production).
 2. Cloudflare → DNS : A `test`, `admin-test`, `api-test`, `media-test` → IP_DU_SERVEUR, **DNS only** au départ.
 3. Sur le serveur : `sudo install -d -o 1000 -g 1000 /srv/wisal/externe/recette && sudo touch /srv/wisal/externe/recette/.wisal-externe` (dépôt de sauvegarde séparé sur le Storage Space).
-4. Versions de recette : sur votre ordinateur, `bash scripts/versions.sh proposer --recette` (ou `… --recette backend=<branche ou commit à tester>`), commit + push, puis `bash scripts/versions.sh publier --recette` (branche `recette` des 3 dépôts ; un commit hors `main` est permis en recette).
+4. Versions de recette : sur votre ordinateur, `bash scripts/versions.sh proposer --recette` (ou `… --recette backend=<branche ou commit à tester>`), `bash scripts/versions.sh pr --recette`, fusion et `git pull`, puis `bash scripts/versions.sh publier --recette` (branche `recette` des 3 dépôts ; un commit hors `main` est permis en recette).
 5. Dokploy → projet Wisal → **Compose `wisal-recette`** : même dépôt (`wisal-deploy`, branche `main`) et même Compose Path que `wisal` ; *Environment* : contenu de `dokploy/recette/env.exemple` puis, en dessous, le bloc 1 du fichier de secrets de recette ; `EMAIL_REDIRECT_TO` = votre adresse ; identifiants CMI **de test** ; clé Resend (la même que la production : quota partagé de 100 e-mails/jour en offre gratuite).
 6. **Applications `wisal-front-test`** et **`wisal-admin-test`** (App Names exacts), comme § 7.2–7.3 mais branche **`recette`**, avec les Build-time Arguments `NEXT_PUBLIC_API_URL=https://api-test.wisal.ma`, `NEXT_PUBLIC_SITE_URL=https://test.wisal.ma`, `NEXT_PUBLIC_MEDIA_URL=https://media-test.wisal.ma` ; pour le site, *Environment* : `API_INTERNAL_URL=http://wisal-api-test:4000` + bloc 2 du fichier de secrets de recette.
 7. *Traefik File System* → `dynamic/wisal-recette.yml` ← contenu de `dokploy/traefik/wisal-recette.yml`.
-8. Deploy : `wisal-recette`, puis `wisal-front-test`, puis `wisal-admin-test`. Terminal du conteneur `api` de la recette :
+8. Deploy : `wisal-recette`, puis `wisal-admin-test`, puis `wisal-front-test`. Terminal du conteneur `api` de la recette :
    ```sh
    node dist/scripts/seed-legal.js
    node dist/scripts/seed-demo-client.js       # données d'exemple (3 à 5 par catégorie, badge « Exemple »)
@@ -900,7 +1017,7 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 9. Une fois les 4 certificats obtenus (1 à 2 min) : DNS → `test` et `admin-test` en **Proxied** ; Zero Trust → Access → application *Self-hosted* « Recette Wisal » avec les **deux** domaines `test.wisal.ma` et `admin-test.wisal.ma`, politique Allow (vos adresses e-mail) ; plus une application **Bypass** « Renouvellement recette » sur les chemins `.well-known/acme-challenge/` de ces deux domaines (comme à l'étape 6).
 10. Vérification : sur le serveur `bash ~/wisal-doctor.sh --recette`, depuis l'ordinateur `bash scripts/wisal-doctor.sh --depuis-mon-poste https://test.wisal.ma` → **WISAL PRÊT**.
 
-**Utilisation** : tester une branche = `bash scripts/versions.sh proposer --recette front=<branche>` (convertie en commit), commit + push, `publier --recette`, puis Deploy des services `-test` concernés. Ne jamais changer la branche dans Dokploy (elle reste `recette`). Vider les données d'exemple : Admin de recette → bouton « Supprimer les données d'exemple » (ou `node dist/scripts/seed-demo-client.js --supprimer`). **Mémoire** : la recette ajoute environ 5 Go (ClamAV compris) ; l'arrêter (Dokploy → *Stop* sur les 3 services) en dehors des séances de test. Ne jamais copier la base de production dans la recette (loi 09-08 : données personnelles).
+**Utilisation** : tester une branche = `bash scripts/versions.sh proposer --recette front=<branche>` (convertie en commit), `pr --recette`, fusion, `git pull`, `publier --recette`, puis Deploy des services `-test` concernés. Ne jamais changer la branche dans Dokploy (elle reste `recette`). Vider les données d'exemple : Admin de recette → bouton « Supprimer les données d'exemple » (ou `node dist/scripts/seed-demo-client.js --supprimer`). **Mémoire** : la recette ajoute environ 5 Go (ClamAV compris) ; l'arrêter (Dokploy → *Stop* sur les 3 services) en dehors des séances de test. Ne jamais copier la base de production dans la recette (loi 09-08 : données personnelles).
 
 ## 19. Runner GitHub Actions sur le serveur
 
@@ -949,9 +1066,9 @@ L'étape `sudo apt-get install ffmpeg qpdf poppler-utils` ne s'exécute que sur 
 | `entetes` | HSTS ≥ 1 an, nosniff, Referrer-Policy, protection des cadres, CSP, site indexable, admin et recette non indexés, HTTP → HTTPS, www → nu, `/api/revalidate` en 403 |
 | `ports` | depuis le poste : 3000, 3200, 4000, 5432, 6379, 8080–8082, 3310, 2322, 9000 fermés (témoin : 443 ouvert) ; sur le serveur : aucune écoute publique, port 3000 du panneau désactivé |
 | `acces` | Cloudflare Access actif, **non contournable** par l'IP, chemin ACME non bloqué |
-| `api` | `/health` (base, Redis), carte de secours (facultative) |
-| `services` | santé de postgres, redis, openfga, clamav, api, worker, statique, sauvegarde (+ photon si activé) ; PING Redis, `pg_isready`, sonde OpenFGA, ClamAV ; applications site et admin en ligne |
-| `env` | variables obligatoires présentes, ni d'exemple ni trop courtes, toutes différentes ; jetons identiques Compose ↔ site ; mot de passe restic ; `EMAIL_REDIRECT_TO`/`DEMO_DATA_ALLOWED` interdits en production, obligatoires en recette |
+| `api` | `/health` (base, Redis), `/health/ready` (outbox, worker actif, droits non appliqués), carte de secours (facultative) |
+| `services` | santé de postgres, redis, openfga, clamav, api, worker, statique, sauvegarde (+ photon si activé) ; PING Redis, `pg_isready`, sonde OpenFGA, ClamAV ; applications site et admin en ligne ; **version en service** comparée à `versions.env` (fichier `/app/VERSION` des images ; ℹ tant qu'elles ne le contiennent pas) |
+| `env` | variables obligatoires présentes, ni d'exemple ni trop courtes, toutes différentes ; jetons identiques Compose ↔ site ; mot de passe restic ; secrets d'Umami autres que ceux de l'exemple ; adresses d'alerte et contrôle externe (obligatoires en production) ; `EMAIL_REDIRECT_TO`/`DEMO_DATA_ALLOWED` interdits en production, obligatoires en recette |
 | `cmi` | configuré ou non, mode test/production cohérent avec la passerelle ; jamais en production dans la recette |
 | `google` | appel réel Places (New) avec la clé serveur **depuis l'IP du serveur** (la clé ne sort pas du conteneur) ; IP non autorisée ou API non activée expliquées |
 | `sauvegarde` | Storage Space monté et marqué, dernière réussite < 26 h, `restic check` |
@@ -985,6 +1102,9 @@ JWT_SECRET=$(Hex32)
 TOKEN_PEPPER=$(Hex32)
 API_INTERNAL_TOKEN=$api
 REVALIDATE_TOKEN=$rev
+UMAMI_DB_PASSWORD=$(Hex32)
+UMAMI_APP_SECRET=$(Hex32)
+UMAMI_ADMIN_PASSWORD=$(Hex32)
 BACKUP_RESTIC_PASSWORD=$(MotDePasse)
 # BLOC 2 — Dokploy → Application « wisal-front » → Environment
 API_INTERNAL_TOKEN=$api
@@ -993,7 +1113,7 @@ REVALIDATE_TOKEN=$rev
 icacls $f /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
 Write-Host "Secrets générés dans $f (accessible à vous seul). Faites 2 copies hors ligne."
 ```
-Même contenu que le script bash (générateur cryptographique du système, mot de passe sans biais par rejet des octets ≥ 248), droits limités à votre compte par `icacls`. Pour la recette, remplacer `wisal-secrets` par `wisal-recette-secrets`, « wisal » par « wisal-recette » et « wisal-front » par « wisal-front-test ».
+Mêmes secrets que le script bash (contrôlé par `tests/tester-secrets.sh` ; générateur cryptographique du système, mot de passe sans biais par rejet des octets ≥ 248), droits limités à votre compte par `icacls`. Pour la recette, remplacer `wisal-secrets` par `wisal-recette-secrets`, « wisal » par « wisal-recette » et « wisal-front » par « wisal-front-test ».
 
 ## 22. Mesure d'audience (Umami) et Google Search Console
 
@@ -1014,8 +1134,7 @@ dans le Compose (services `umami-init`, `umami`, `umami-admin`), base dédiée `
    limitée aux adresses de l'équipe ; seconde application *Bypass* « Everyone » pour le chemin
    `.well-known/acme-challenge/` (renouvellement du certificat). Recette : idem pour `stats-test.wisal.ma`.
 3. Secrets : `UMAMI_DB_PASSWORD`, `UMAMI_APP_SECRET`, `UMAMI_ADMIN_PASSWORD` (bloc 1 de `scripts/generer-secrets.sh`).
-4. Image épinglée : sur le serveur, `bash scripts/epingler-umami.sh` (télécharge `ghcr.io/umami-software/umami:3.5.1`
-   et affiche la ligne `UMAMI_IMAGE=…@sha256:…`) → la coller dans Dokploy → Environment → Deploy.
+4. Image épinglée : rien à faire, `env.exemple` et le Compose portent la vraie empreinte de la version 3.5.1.
 5. Fichier Traefik `wisal.yml` recopié (routeurs `wisal-stats` et `wisal-stats-collecte`).
 6. Vérifier : `bash scripts/wisal-doctor.sh --seulement stats,services,env` (✔ « Umami répond », « Collecte directe
    d'Umami fermée », « Mesure d'audience configurée »). Connexion à `https://stats.wisal.ma` : utilisateur `admin`,
@@ -1027,8 +1146,8 @@ clé plutôt que par mot de passe : Umami → Réglages → Clés d'API → `UMA
 
 ### 22.2 Mise à jour d'Umami
 
-Changer la version dans `scripts/epingler-umami.sh` (variable `UMAMI_VERSION`) après lecture des notes de version,
-relancer le script sur le serveur, coller la nouvelle ligne `UMAMI_IMAGE`, Deploy (Umami applique ses migrations au
+Après lecture des notes de version : sur le serveur, `bash ~/epingler-umami.sh 3.5.2` (la version voulue), coller la ligne
+`UMAMI_IMAGE` affichée dans Dokploy, Deploy, puis reporter l'empreinte dans `env.exemple` et le Compose par une PR (Umami applique ses migrations au
 démarrage ; instantané netcup avant, comme pour toute mise à jour).
 
 ### 22.3 Google Search Console (onglet Référencement)
@@ -1043,11 +1162,20 @@ démarrage ; instantané netcup avant, comme pour toute mise à jour).
 
 ### 22.4 Restaurer la base de la mesure d'audience
 
-Comme les autres bases (§ 13.4) : `umami.dump` est dans chaque photographie restic. `pg_restore --clean --if-exists
--d umami umami.dump` (service postgres, utilisateur `wisal`), puis redémarrer le service `umami`.
+Elle est restaurée avec les autres au § 13.4. Seule (sans toucher aux comptes ni aux annonces), avec les raccourcis du
+§ 13.4 étape 2 :
+
+```bash
+docker stop $(c umami)
+docker exec -it "$(c sauvegarde)" wisal-restauration bases --bases umami --photographie IDENTIFIANT
+docker start -a $(c umami-init); docker start $(c umami)
+```
+
+`umami-init` crée le rôle `umami` s'il manque (serveur neuf) : le lancer **avant** la restauration dans ce cas. Les tables
+doivent appartenir au rôle `umami`, la commande le vérifie.
 
 ## Annexe A — Ancienne voie Docker Compose + Caddy (secours, non utilisée en production)
 
-`secours-caddy/docker-compose.yml`, `secours-caddy/Caddyfile` et `secours-caddy/backup.sh` décrivent l'installation **sans Dokploy** (Caddy à la place de Traefik, `.env` à la racine du dépôt = variables de l'API (`wisal-backend/.env.example`) + `secours-caddy/env-deploiement.exemple`, `docker compose -f secours-caddy/docker-compose.yml --env-file .env up -d`, sauvegarde par cron, `authz-bootstrap` manuel). Ils sont **conservés uniquement comme plan B** si Dokploy devenait inutilisable (ex. faille non corrigée) : ils portent les mêmes protections et ont été testés par l'audit de sécurité du 18/12. **Ne jamais faire tourner les deux voies sur le même serveur** (conflit sur les ports 80/443). Toute évolution de la production se fait dans `dokploy/`.
+`secours-caddy/docker-compose.yml`, `secours-caddy/Caddyfile` et `secours-caddy/backup.sh` décrivent l'installation **sans Dokploy** (Caddy à la place de Traefik, `.env` à la racine du dépôt = variables de l'API (`wisal-backend/.env.example`) + `secours-caddy/env-deploiement.exemple`, `docker compose -f secours-caddy/docker-compose.yml --env-file .env up -d`, sauvegarde par cron, `authz-bootstrap` manuel). `WISAL_VERSION` y est obligatoire : recopier `WISAL_BACKEND_VERSION` de `versions.env`, jamais « latest ». Ils sont **conservés uniquement comme plan B** si Dokploy devenait inutilisable (ex. faille non corrigée) : ils portent les mêmes protections et ont été testés par l'audit de sécurité du 18/12. **Ne jamais faire tourner les deux voies sur le même serveur** (conflit sur les ports 80/443). Toute évolution de la production se fait dans `dokploy/`.
 
 **PostGIS** : le compose Dokploy utilise directement PostGIS (image `wisal-postgres` = `postgis/postgis:16-3.5-alpine` + création de la base `openfga`) et la migration `0022_postgis` active l'extension. La procédure de passage d'une base existante `postgres:16-alpine` vers PostGIS (instantané, sauvegarde vérifiée, changement d'image sur le même volume, contrôles, retour arrière par `drizzle/rollback/0022-0024_postgis.down.sql`) reste dans `wisal-backend/docs/rubriques/postgis.md` et dans l'historique Git de ce fichier ; elle ne concerne pas une première installation.

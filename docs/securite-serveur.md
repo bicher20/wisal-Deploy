@@ -10,7 +10,7 @@ Partie « Serveur » de l'audit de sécurité du 18/12/2026, déplacée ici le 2
 - Modèle d'autorisation OpenFGA publié automatiquement à chaque démarrage (pas de version oubliée en production).
 - VPS : SSH par clé uniquement (utilisateur de déploiement seul, 3 essais), pare-feu ufw, fail2ban, mises à jour de sécurité automatiques (`scripts/bootstrap-ubuntu.sh`).
 - Sauvegardes quotidiennes **incrémentales chiffrées (restic, AES-256 authentifié)**, mot de passe du dépôt gardé hors ligne par Marouane ; aucune copie distante en clair (docs/09-deploiement.md § 13, `docs/sauvegardes.md`).
-- Versions déployées : seulement des commits de `main` à CI verte (contrôlé par `scripts/versions.sh publier`), tracées dans `versions.env`.
+- Versions déployées : seulement des commits de `main` dont `qualite`, `secrets` et `dependances` ont réussi sur GitHub Actions (contrôlé par `scripts/versions.sh publier`), tracées dans `versions.env`, modifié par PR (`main` protégée).
 - Lecture du code de l'API par le serveur : jeton GitHub à granularité fine, **lecture seule** d'un seul dépôt, utilisé uniquement pendant la construction (secret BuildKit), jamais dans l'image ni dans l'environnement des conteneurs.
 - Runner GitHub auto-hébergé (facultatif) : utilisateur sans sudo, hors du groupe docker, Docker rootless, forks exclus (docs/09 § 19).
 
