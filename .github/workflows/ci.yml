@@ -7,9 +7,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE']
   pull_request:
-    paths-ignore: ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -17,7 +15,8 @@ permissions:
 
 concurrency:
   # Un nouveau push annule l'exécution en cours sur la même branche/PR (jamais sur main).
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Un groupe par commit sur main : dans un groupe commun, GitHub annule l'exécution en attente dès qu'une autre arrive.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
