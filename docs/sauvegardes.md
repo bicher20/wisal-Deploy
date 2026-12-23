@@ -40,6 +40,15 @@ mise à jour de restic) : **`docs/09-deploiement.md` section 13**. Ce fichier co
     surprise d'un élément déjà dans la corbeille). Admin : tous les textes « 30 jours » lisent la valeur ; réglage dans
     Paramètres → Stockage (carte « Corbeille et journal d'audit », avec la durée du journal d'audit).
 
+## Décisions du 23/12/2026 (audit A08-1, A12-1 à A12-4, A12-9)
+11. **Restauration par `wisal-restauration`** (`dokploy/sauvegarde/restaurer.sh`) : bases neuves restaurées à côté puis mises en
+    place en une transaction, jamais `pg_restore --clean`. `umami` garde son rôle propriétaire. Anciennes bases conservées
+    jusqu'à `purger`. Dépôt lu sans verrou (`--no-lock`), donc montable en lecture seule.
+12. **Verrou du noyau** (`flock`) commun aux sauvegardes et aux restaurations : un arrêt brutal ne bloque plus la suite. Une
+    sauvegarde refusée parce qu'une autre tourne envoie une alerte.
+13. **Alertes** : code de réponse de Resend contrôlé et journalisé ; contrôle externe `BACKUP_PING_URL` appelé après chaque
+    réussite, obligatoire en production avant l'ouverture (`wisal-doctor`).
+
 ## Gain d'espace estimé
 Avant : 14 archives complètes sur le serveur + 60 sur le Storage Space. Après : 0 sur le serveur, ≈ 1 copie des fichiers
 + fichiers supprimés gardés ≤ 6 mois + quelques % des bases par jour conservé, à l'extérieur. Avec 20 Go de fichiers et
@@ -47,9 +56,9 @@ Avant : 14 archives complètes sur le serveur + 60 sur le Storage Space. Après 
 +164 ko pour une 2e sauvegarde après l'ajout d'une photo de 150 ko.
 
 ## Tests
-- `tests/tester-sauvegarde.sh` (RESTIC_BIN=…) : 43 contrôles (incrémental, restauration exacte sur base
+- `tests/tester-sauvegarde.sh` (RESTIC_BIN=…) : contrôles (incrémental, restauration exacte sur base
   vierge, photographie précédente, mauvais mot de passe, rotation 7/4/6 et réglable, vérification et corruption détectée,
-  refus de configuration, santé) → `SAUVEGARDE_TEST_OK`.
+  refus de configuration, santé, arrêt brutal, alertes, restauration après une migration) → `SAUVEGARDE_TEST_OK`.
 - `tests/verifier-config.py` : épinglage restic, rotation, vérification, autovacuum, mot de passe absent de
   l'API et du worker.
 - wisal-backend `tests/sauvegardes.test.ts` (vitest) : corbeille réglable (droits, bornes, date d'effacement, journal, pas
