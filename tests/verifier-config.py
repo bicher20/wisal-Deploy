@@ -375,6 +375,10 @@ verifier(brut_secours.count("${WISAL_VERSION:?") == 2 and not re.search(r"^[^#]*
          "secours-caddy : version de l'API obligatoire, jamais « latest »")
 
 # ---- Contrôle externe et restauration des sauvegardes
+ci_brut = open(os.path.join(RACINE, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+base_pg = re.search(r"^FROM (\S+)", open(os.path.join(DOK, "postgres", "Dockerfile"), encoding="utf-8").read(), re.M).group(1)
+verifier((yaml.safe_load(ci_brut)["jobs"].get("sauvegarde") or {}).get("services", {}).get("postgres", {}).get("image") == base_pg
+         and "bash tests/tester-sauvegarde.sh" in ci_brut, "CI : sauvegarde et restauration essayées sur la même image PostgreSQL que la production")
 verifier([n for n in svc if "BACKUP_PING_URL" in (svc[n].get("environment") or {})] == ["sauvegarde"], "BACKUP_PING_URL : service sauvegarde seulement")
 restauration = open(os.path.join(DOK, "sauvegarde", "restaurer.sh"), encoding="utf-8").read()
 code_restauration = "\n".join(l for l in restauration.splitlines() if not l.lstrip().startswith("#"))

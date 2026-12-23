@@ -666,7 +666,7 @@ Ne jamais forcer les anciennes versions avec `--sans-controle-ci` : cette API n'
 3. **Admin** : `wisal-admin` → Deploy.
 4. **Site** : `wisal-front` → Deploy.
 
-L'ancien admin et l'ancien site tournent quelques minutes avec la nouvelle API : elle doit donc rester compatible avec eux. L'inverse n'est pas garanti : un site plus récent que l'API peut appeler une route absente. Quand une PR demande un autre ordre, elle le dit, et cet ordre l'emporte. Pour un **retour arrière**, suivre l'ordre inverse (site, admin, puis API), même si `publier` affiche toujours l'API en premier.
+L'ancien admin et l'ancien site tournent quelques minutes avec la nouvelle API : elle doit donc rester compatible avec eux. L'inverse n'est pas garanti : un site plus récent que l'API peut appeler une route absente. Les trois Deploy se font **dans la même séance**, sans pause : certaines corrections de l'API attendent la version du site qui les accompagne. Exemple : l'API qui répond 401 à une session expirée ; tant que le site n'a pas suivi, un visiteur dans ce cas peut voir une erreur au lieu d'une reconnexion automatique. L'ordre reste API, admin, site, même si une PR parle de livraison « après le site ». Pour un **retour arrière**, suivre l'ordre inverse (site, admin, puis API), même si `publier` affiche toujours l'API en premier.
 
 **Sonde du worker** : elle suit le témoin de progression `/tmp/worker-sante` quand l'image le contient, sinon l'ancienne règle (processus présent). Ce dépôt et `wisal-backend` peuvent donc être livrés dans n'importe quel ordre, et un retour vers une ancienne API ne demande aucun réglage.
 

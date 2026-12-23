@@ -7,7 +7,8 @@
 # exclusions, mauvais mot de passe refusé, rotation GFS, vérification hebdomadaire (dont corruption détectée), refus de
 # configuration, santé ; sauvegarde tuée en route (kill -9) qui ne bloque pas la suivante, alerte refusée consignée, contrôle
 # externe ; restauration par wisal-restauration sur une base déjà migrée plus loin (clés étrangères, PostGIS si disponible),
-# rôle d'Umami, dépôt en lecture seule, refus tant que les services sont connectés.
+# rôle d'Umami, dépôt en lecture seule, refus tant que les services sont connectés ; avec Docker (CI) : image du service et
+# commande « docker run » du guide.
 # Prérequis : PostgreSQL 16 joignable (PGHOST, défaut /tmp ; utilisateur postgres), pg_dump 16, restic ≥ 0.17.
 # Usage : tests/tester-sauvegarde.sh   → affiche SAUVEGARDE_TEST_OK si tout passe
 set -euo pipefail
@@ -20,6 +21,10 @@ export PGHOST="${PGHOST:-/tmp}" PGUSER="${PGUSER:-postgres}"
 T="$(mktemp -d)"
 bases_de_test() { psql -At -d postgres -c "select datname from pg_database where datname ~ '^dokt_'"; }
 nettoyer() {
+  if [ -n "${IMG:-}" ]; then
+    for v in fichiers sauvegardes externe; do docker volume rm -f "wisal-sauv-test-$$-$v" >/dev/null 2>&1 || true; done
+    docker image rm -f "$IMG" >/dev/null 2>&1 || true
+  fi
   [ -z "${PID_HTTP:-}" ] || kill "$PID_HTTP" 2>/dev/null || true
   chmod -R u+w "$T" 2>/dev/null || true; rm -rf "$T"
   for b in $(bases_de_test); do dropdb --if-exists --force "$b" >/dev/null 2>&1 || true; done
@@ -262,6 +267,9 @@ MOT=SUPPRIMER; W "$RESTAURER" purger > "$T/sortie10f.log" 2>&1 || { cat "$T/sort
 [ "$(bases_de_test | grep -c '_avant_')" = 0 ] && [ "$(q dokt_openfga -c 'select count(*) from tuple')" = 50 ] && ok "« purger » les supprime, et elles seules" || ko "purge"
 
 echo "11. Restauration des fichiers (dépôt en lecture seule)"
+# restic rétablit aussi les dates des dossiers parents : en dehors de root, la cible est un dossier du test et non « / »
+# (la vraie cible est essayée à la section 12). La copie de $S placée sous cette cible joue le rôle du volume.
+mkdir -p "$T/cible$(dirname "$S")"; cp -a "$S" "$T/cible$S"; S="$T/cible$S"; export RESTAURATION_CIBLE="$T/cible"
 rm -f "$S/public/immo/photo-3-lg.webp"; echo "ajouté après" > "$S/private/finance/apres.pdf"; echo "bilan modifié" > "$S/private/finance/bilan.pdf"
 chmod -R a-w "$DEPOT"; MOT=RESTAURER
 W "$RESTAURER" fichiers > "$T/sortie11.log" 2>&1 || { chmod -R u+w "$DEPOT"; cat "$T/sortie11.log"; ko "restauration des fichiers"; }
@@ -270,5 +278,26 @@ grep -q 'bilan confidentiel' "$S/private/finance/bilan.pdf" && [ -s "$S/public/i
 [ "$(stat -c %a "$S/private/finance/bilan.pdf")" = 640 ] && ok "droits rétablis"
 R=0; "${COMMUN[@]}" "$RESTAURER" --inconnu >/dev/null 2>&1 || R=$?
 [ $R -eq 2 ] && ok "mauvaise utilisation : code 2" || ko "mauvaise utilisation (code $R)"
+unset RESTAURATION_CIBLE
+
+echo "12. Image du service et commande « docker run » du guide (§ 13.4 étape 5)"
+if [[ "$PGHOST" != /* ]] && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  IMG="wisal-sauvegarde:test-$$"; V="wisal-sauv-test-$$"
+  docker build -q -t "$IMG" "$ICI/../dokploy/sauvegarde" >/dev/null && ok "image construite (restic vérifié par empreinte)" || ko "construction de l'image"
+  export BACKUP_RESTIC_PASSWORD="$MDP" SAUVEGARDE_BASES="dokt_wisal dokt_openfga dokt_um" UMAMI_ROLE=dokt_um
+  service() { docker run --rm --network host --read-only --tmpfs /tmp:uid=1000,gid=1000 --cap-drop ALL -e PGHOST -e PGPORT -e PGUSER -e BACKUP_RESTIC_PASSWORD \
+    -e SAUVEGARDE_BASES -e UMAMI_ROLE -v "$V-fichiers:/donnees/storage:ro" -v "$V-sauvegardes:/sauvegardes" -v "$V-externe:/externe" "$IMG" "$@"; }
+  fichiers() { docker run --rm --user 0:0 -v "$V-fichiers:/donnees/storage" -v "$V-externe:/externe" --entrypoint sh "$IMG" -ec "$1"; }
+  fichiers 'mkdir -p /donnees/storage/public; cd /donnees/storage/public; echo avant > a.webp; echo perdue > b.webp; chown -R 1000:1000 /donnees/storage; touch /externe/.wisal-externe'
+  service wisal-sauvegarde > "$T/sortie12.log" 2>&1 || { cat "$T/sortie12.log"; ko "sauvegarde dans le conteneur"; }
+  ok "sauvegarde dans le conteneur durci (uid 1000, lecture seule, aucune capacité)"
+  service wisal-restauration essai > "$T/sortie12b.log" 2>&1 || { cat "$T/sortie12b.log"; ko "essai de restauration dans le conteneur"; }
+  ok "wisal-restauration essai dans le conteneur"
+  fichiers 'cd /donnees/storage/public; echo apres > a.webp; rm b.webp; echo ajoutee > c.webp'
+  echo RESTAURER | docker run --rm -i --user 0:0 -e BACKUP_RESTIC_PASSWORD -v "$V-fichiers:/donnees/storage" -v "$V-externe:/externe:ro" \
+    --entrypoint wisal-restauration "$IMG" fichiers > "$T/sortie12c.log" 2>&1 || { cat "$T/sortie12c.log"; ko "restauration des fichiers par la commande du guide"; }
+  [ "$(fichiers 'cd /donnees/storage/public; cat a.webp b.webp; ls | wc -l; stat -c %u a.webp' | tr '\n' ' ')" = "avant perdue 2 1000 " ] \
+    && ok "fichiers rétablis dans le volume, dépôt monté en lecture seule, propriétaire 1000" || ko "fichiers du volume"
+else echo "      Docker ou PostgreSQL par TCP absent : section non lancée ici (couverte par la CI)"; fi
 
 echo SAUVEGARDE_TEST_OK
