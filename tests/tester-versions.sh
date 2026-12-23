@@ -220,7 +220,7 @@ verifier $? "retour : branche reculée (déplacement forcé) puis Deploy"
 cp "$D/versions.env" "$TMP/avant"; V retour >"$TMP/ret2" 2>&1; code=$?
 [[ $code == 1 ]] && cmp -s "$TMP/avant" "$D/versions.env" && grep -q "déjà d'un retour arrière" "$TMP/ret2" && grep -q "backend ${A2:0:12}" "$TMP/ret2" && grep -q "backend $(sha 0 | cut -c1-12)" "$TMP/ret2"
 verifier $? "deux retours de suite : la version retirée n'est pas remise, les états possibles sont listés (E5)"
-premier=$(git -C "$D" log --format=%H --reverse | head -n 1)
+premier=$(git -C "$D" rev-list --max-parents=0 HEAD)  # pas « log --reverse » : ordre incertain entre commits de la même seconde
 V retour "$premier" >/dev/null 2>&1 && grep -qx "WISAL_BACKEND_VERSION=$(sha 0)" "$D/versions.env"; verifier $? "retour COMMIT : état d'un commit précis de wisal-deploy"
 touch "$E/refus_pr"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "$E/refus_pr"
 [[ $code == 1 ]] && grep -q 'compare/main...versions/production-' "$TMP/pr2"; verifier $? "pr : ouverture refusée par GitHub → adresse pour l'ouvrir à la main"

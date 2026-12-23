@@ -318,7 +318,7 @@ cmd_retour() {
   if [[ -z "$cible" ]]; then
     # Dernier état de main dont une version au moins diffère : un commit qui ne change que l'en-tête ne compte pas.
     # « dernier » finit sur le commit qui a mis en place les versions actuelles.
-    for c in $(git -C "$RACINE" log --format=%H origin/main -- "$FICHIER_NOM"); do
+    for c in $(git -C "$RACINE" log --topo-order --format=%H origin/main -- "$FICHIER_NOM"); do
       etat="$(trois "$c")"; [[ -n "$etat" ]] || continue
       if [[ "$etat" != "$actuelles" ]]; then cible="$c"; break; fi
       dernier="$c"
@@ -328,7 +328,7 @@ cmd_retour() {
       erreur "les versions actuelles viennent déjà d'un retour arrière : un second « retour » remettrait la version que vous avez retirée"
       echo "Choisir l'état voulu, puis : bash scripts/versions.sh retour$(option_env) COMMIT"
       n=0
-      for c in $(git -C "$RACINE" log --format=%H origin/main -- "$FICHIER_NOM"); do
+      for c in $(git -C "$RACINE" log --topo-order --format=%H origin/main -- "$FICHIER_NOM"); do
         etat="$(trois "$c")"; [[ -n "$etat" && "$etat" != "$actuelles" && "$vus" != *"|$etat|"* ]] || continue
         vus="$vus|$etat|"; n=$((n + 1)); [[ $n -le 10 ]] || break
         # shellcheck disable=SC2086  # trois versions séparées par des espaces
