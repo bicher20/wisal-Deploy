@@ -131,6 +131,7 @@ grep -q "vérification d'intégrité : OK ([1-9][0-9]* fichier(s) restauré(s) �
 [ -s "$T/sauvegardes/.derniere-verification" ] && ok "témoin de vérification écrit"
 # Corruption d'un fichier de données du dépôt : la vérification doit échouer
 PACK=$(find "$DEPOT/data" -type f -size +100k | head -1)
+chmod u+w "$PACK"  # restic range ses fichiers en lecture seule (400) sous Linux
 printf 'X' | dd of="$PACK" bs=1 seek=5000 conv=notrunc status=none
 rm -f "$T/sauvegardes/.derniere-reussite"
 set +e

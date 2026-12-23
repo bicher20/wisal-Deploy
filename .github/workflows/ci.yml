@@ -109,6 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Outils (pg_dump 16, restic vérifié par l'empreinte du Dockerfile)
+        if: runner.environment == 'github-hosted'
         run: |
           set -euo pipefail
           test -x /usr/lib/postgresql/16/bin/pg_dump || { sudo apt-get update -q; sudo apt-get install -y -q --no-install-recommends postgresql-client-16; }

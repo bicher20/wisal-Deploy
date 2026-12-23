@@ -110,9 +110,11 @@ for f in fichiers:
     w = yaml.safe_load(open(f, encoding='utf-8'))
     nom = 'wisal-deploy/' + os.path.relpath(f, racine) if f.startswith(racine + os.sep) else os.path.relpath(f, applis)
     for job, j in w['jobs'].items():
-        ok = j.get('runs-on') == ATTENDU
+        # « sauvegarde » (wisal-deploy) : toujours une machine GitHub, jamais le serveur (il lance un PostgreSQL et construit une image)
+        fixe = job == 'sauvegarde' and nom.startswith('wisal-deploy/.github/')
+        ok = j.get('runs-on') == ('ubuntu-24.04' if fixe else ATTENDU)
         erreurs += not ok
-        print(("  ok  " if ok else "  KO  ") + f"{nom} : job {job} sur runner conditionnel")
+        print(("  ok  " if ok else "  KO  ") + f"{nom} : job {job} " + ("toujours sur une machine GitHub" if fixe else "sur runner conditionnel"))
     for job, j in w['jobs'].items():
         for e in j.get('steps', []):
             if 'sudo ' in str(e.get('run', '')):
