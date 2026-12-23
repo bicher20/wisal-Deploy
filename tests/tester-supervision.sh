@@ -3,7 +3,7 @@
 # Test du service « supervision » (Gatus, dokploy/supervision/) avec un vrai démon Docker (CI) :
 #   - construction de l'image (versions épinglées par digest) ;
 #   - démarrage avec le durcissement du compose : lecture seule, cap_drop ALL, no-new-privileges, utilisateur 65534 ;
-#   - sonde de santé du compose (busybox wget /health), 6 sondes chargées (dont /health/ready), variables ${…} remplacées ;
+#   - sonde de santé du compose (busybox wget /health), 9 sondes chargées (dont /health/ready et l'antivirus), variables ${…} remplacées ;
 #   - historique SQLite écrit sur le volume ;
 #   - alertes e-mail actives avec un destinataire, ignorées sans destinataire (contrôle négatif).
 # Les adresses sondées sont en .invalid : aucune requête ne sort, aucun e-mail n'est envoyé (seuil de 3 échecs à
@@ -59,7 +59,7 @@ sante() { docker exec "$1" /usr/local/bin/busybox wget -q -O /dev/null http://12
 attendre() { # $1 conteneur : santé puis au moins un résultat par sonde
   local _
   for _ in $(seq 1 90); do
-    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 6 ]; then
+    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 9 ]; then
       return 0
     fi
     sleep 1
@@ -70,13 +70,17 @@ statuts() { docker exec "$1" /usr/local/bin/busybox wget -q -O - http://127.0.0.
 
 echo "Démarrage durci, alertes actives"
 lancer "$C1" "alertes@exemple.ma"
-attendre "$C1" && ok "en bonne santé (/health) et 6 sondes exécutées" || ko "démarrage" x
+attendre "$C1" && ok "en bonne santé (/health) et 9 sondes exécutées" || ko "démarrage" x
 J="$(statuts "$C1")"
 noms="$(python3 -c 'import json,sys; print(" ".join(sorted(e["group"] + "/" + e["name"] for e in json.load(sys.stdin))))' <<<"$J")"
-[ "$noms" = "interne/api-interne interne/api-pret public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
+[ "$noms" = "interne/antivirus interne/api-interne interne/api-pret interne/droits interne/worker public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
 for h in site.wisal.invalid admin.wisal.invalid api.wisal.invalid media.wisal.invalid "api:4000"; do
   grep -q "$h" <<<"$J" && ok "variable remplacée : $h sondé" || ko "adresse $h absente des résultats" x
 done
+# Sans API, les sondes « worker » et « droits » restent vertes (condition « != ») : pas de panne permanente avec une API qui
+# n'expose pas ces états, et pas d'alerte en double quand l'API entière est arrêtée (signalée par api-interne)
+python3 -c 'import json,sys; d={e["name"]: e["results"][-1]["success"] for e in json.load(sys.stdin)}; sys.exit(0 if d["worker"] and d["droits"] and not d["api-pret"] and not d["antivirus"] else 1)' <<<"$J" \
+  && ok "API absente : worker et droits verts, api-pret et antivirus rouges" || ko "état des sondes sans API" x
 grep -q '[$][{]' <<<"$J" && ko "variable \${…} non remplacée" x || ok "aucune variable \${…} restée telle quelle"
 # Journaux lus en entier avant la recherche : avec « set -o pipefail », « docker logs | grep -q » échoue au hasard
 # (grep -q s'arrête au premier résultat, docker logs reçoit SIGPIPE, le pipeline vaut 141).
