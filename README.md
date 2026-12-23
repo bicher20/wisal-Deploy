@@ -157,3 +157,4 @@ shellcheck -x scripts/*.sh dokploy/sauvegarde/*.sh tests/*.sh maps/*.sh secours-
 ## Tester Wisal en local sur Windows (sans droits administrateur)
 
 Voir [local/LISEZ-MOI.md](local/LISEZ-MOI.md) : double-clic sur `local/Wisal-installer.cmd`, puis `Wisal-demarrer.cmd` → http://localhost:3000 (site), http://localhost:3200 (admin).
+En ligne de commande : `local\wisal help` (démarrer, sauvegarder, restaurer, diagnostiquer…). Tests du kit : `tests/tester-kit-local.ps1`.
