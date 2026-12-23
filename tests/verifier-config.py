@@ -258,6 +258,17 @@ def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
         e.append("sonde api-pret : conditions code 200, [BODY].status == ok et temps de réponse attendues")
     if {"type": "email"} not in (pret.get("alerts") or []):
         e.append("sonde api-pret : alerte e-mail absente")
+    # Worker, droits non appliqués (A09-4) et antivirus (A11-11). « != » : un champ absent de la réponse (API antérieure au
+    # 23/12/2026) ne doit pas mettre la sonde en panne permanente ; « == ok » le ferait.
+    for nom, url, conditions in (
+            ("worker", "http://api:4000/health/ready", ["[BODY].checks.worker != ko"]),
+            ("droits", "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs != a_traiter", "[BODY].checks.outbox_echecs != ko"]),
+            ("antivirus", "tcp://clamav:3310", ["[CONNECTED] == true"])):
+        x = sondes.get(nom) or {}
+        if x.get("url") != url or x.get("conditions") != conditions:
+            e.append(f"sonde {nom} : adresse {url} et conditions {conditions} attendues")
+        if not any(a.get("type") == "email" and a.get("description") for a in x.get("alerts") or []):
+            e.append(f"sonde {nom} : alerte e-mail avec consigne absente")
     fournies = set(env) | {"PATH", "HOME"}
     lignes_utiles = "\n".join(l for l in texte_conf.splitlines() if not l.lstrip().startswith("#"))
     manquantes = sorted(set(re.findall(r"\$\{([A-Z0-9_]+)\}", lignes_utiles)) - fournies)
@@ -296,6 +307,10 @@ alterations = {
     "sonde /health/ready sans contrôle du corps": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(
         conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 2000"]),
     "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").pop("alerts"),
+    "sonde du worker en panne permanente avec une ancienne API": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker").update(
+        conditions=["[BODY].checks.worker == ok"]),
+    "sonde des droits retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "droits"]),
+    "sonde de l'antivirus sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "antivirus").pop("alerts"),
 }
 for nom_alt, alterer in alterations.items():
     s_alt, c_alt = copy.deepcopy(svc["supervision"]), copy.deepcopy(conf_sup)
@@ -303,6 +318,72 @@ for nom_alt, alterer in alterations.items():
     verifier(bool(ecarts_supervision(s_alt, c_alt, texte_conf_sup, dockerfile_sup)), f"contrôle négatif supervision : « {nom_alt} » détecté")
 verifier(bool(ecarts_supervision(svc["supervision"], conf_sup, texte_conf_sup, dockerfile_sup.replace("@sha256:", "@sha256:x"))),
          "contrôle négatif supervision : image non épinglée détectée")
+
+# ---- Sonde et arrêt du worker (A09-4) : témoin de progression, sans casser une image de l'API qui ne l'écrit pas encore
+secours = yaml.safe_load(open(os.path.join(RACINE, "secours-caddy", "docker-compose.yml"), encoding="utf-8"))["services"]
+import time  # noqa: E402
+for origine, w in (("dokploy", svc["worker"]), ("secours-caddy", secours["worker"])):
+    verifier(str(w.get("stop_grace_period")) in ("35s", "35000000000"), f"{origine}, worker : 35 s pour finir ses tâches avant l'arrêt forcé")
+    sonde = w["healthcheck"]["test"]
+    verifier(sonde[0] == "CMD-SHELL" and w["healthcheck"].get("start_period") is not None, f"{origine}, worker : sonde et délai de démarrage")
+    with tempfile.TemporaryDirectory() as faux:
+        base = faux.replace("\\", "/")
+        script = sonde[1].replace("$$", "$").replace("/app/", base + "/app/").replace("/tmp/worker-sante", base + "/worker-sante").replace("kill -0 1", "echo processus")
+
+        def sonder():
+            return subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        ancienne = sonder()
+        verifier(ancienne.returncode == 0 and "processus" in ancienne.stdout, f"{origine}, worker : image sans témoin → ancienne sonde (processus présent)")
+        os.makedirs(os.path.join(faux, "app", "dist", "src", "modules", "health"))
+        open(os.path.join(faux, "app", "dist", "src", "modules", "health", "worker.temoin.js"), "w").close()
+        verifier(sonder().returncode != 0, f"{origine}, worker : témoin jamais écrit → malade")
+        temoin = os.path.join(faux, "worker-sante")
+        open(temoin, "w").close()
+        verifier(sonder().returncode == 0, f"{origine}, worker : témoin récent → sain")
+        os.utime(temoin, (time.time() - 300, time.time() - 300))
+        verifier(sonder().returncode != 0, f"{origine}, worker : témoin vieux de 5 minutes → malade")
+
+# ---- Processeurs et images (A12-12), voie de secours (A12-11)
+for n in ("clamav", "api", "worker", "sauvegarde"):
+    limites = ((svc[n].get("deploy") or {}).get("resources") or {}).get("limits") or {}
+    verifier(0 < float(limites.get("cpus") or 0) <= 4, f"{n} : limite de processeur ({limites.get('cpus')})")
+
+
+def en_mo(valeur):
+    """« 1G », « 768M » ou des octets (docker compose config) → Mo."""
+    m = re.fullmatch(r"(\d+)([MG]?)", str(valeur or "0"))
+    return int(m.group(1)) * {"M": 1, "G": 1024}[m.group(2)] if m and m.group(2) else int(valeur or 0) // (1024 * 1024)
+
+
+memoires = {n: en_mo((((s.get("deploy") or {}).get("resources") or {}).get("limits") or {}).get("memory")) for n, s in svc.items() if n not in PONCTUELS}
+verifier(all(memoires.values()), "mémoire bornée pour chaque service permanent" + ("" if all(memoires.values()) else f" ({memoires})"))
+verifier(memoires["api"] == 1024 and en_mo(secours["api"]["deploy"]["resources"]["limits"]["memory"]) == 1024,
+         "api : 1 Go (dokploy et secours-caddy), la taille que l'API partage entre PDF, vidéos et images")
+total_memoire = sum(memoires.values()) + 768 + 512  # site et admin : plafonds saisis dans Dokploy (guide § 7.3)
+verifier(total_memoire <= 12 * 1024, f"mémoire : {total_memoire} Mo de plafonds en production, Photon compris (au plus 12 Go sur 16)")
+EPINGLEE = re.compile(r"@sha256:[0-9a-f]{64}$")
+for origine, services_ in (("dokploy", svc), ("secours-caddy", secours)):
+    libres = sorted(n for n, s in services_.items() if not s.get("build") and not EPINGLEE.search(s["image"])
+                    and not s["image"].startswith(("wisal-umami-init:", "ghcr.io/bicher20/wisal-")))
+    verifier(not libres, f"{origine} : images externes épinglées par empreinte" + (f" (mobiles : {libres})" if libres else ""))
+for d in ("postgres", "sauvegarde", "statique", "supervision", "umami"):
+    bases_img = re.findall(r"^FROM (\S+)", open(os.path.join(DOK, d, "Dockerfile"), encoding="utf-8").read(), re.M)
+    verifier(bool(bases_img) and all(EPINGLEE.search(x) for x in bases_img), f"{d}/Dockerfile : image de base épinglée par empreinte")
+brut_secours = open(os.path.join(RACINE, "secours-caddy", "docker-compose.yml"), encoding="utf-8").read()
+exemple_secours = open(os.path.join(RACINE, "secours-caddy", "env-deploiement.exemple"), encoding="utf-8").read()
+verifier(brut_secours.count("${WISAL_VERSION:?") == 2 and not re.search(r"^[^#]*latest", brut_secours, re.M) and not re.search(r"^\w+=latest", exemple_secours, re.M),
+         "secours-caddy : version de l'API obligatoire, jamais « latest »")
+
+# ---- Contrôle externe et restauration des sauvegardes
+ci_brut = open(os.path.join(RACINE, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+base_pg = re.search(r"^FROM (\S+)", open(os.path.join(DOK, "postgres", "Dockerfile"), encoding="utf-8").read(), re.M).group(1)
+verifier((yaml.safe_load(ci_brut)["jobs"].get("sauvegarde") or {}).get("services", {}).get("postgres", {}).get("image") == base_pg
+         and "bash tests/tester-sauvegarde.sh" in ci_brut, "CI : sauvegarde et restauration essayées sur la même image PostgreSQL que la production")
+verifier([n for n in svc if "BACKUP_PING_URL" in (svc[n].get("environment") or {})] == ["sauvegarde"], "BACKUP_PING_URL : service sauvegarde seulement")
+restauration = open(os.path.join(DOK, "sauvegarde", "restaurer.sh"), encoding="utf-8").read()
+code_restauration = "\n".join(l for l in restauration.splitlines() if not l.lstrip().startswith("#"))
+verifier("COPY restaurer.sh /usr/local/bin/wisal-restauration" in dockerfile and "--clean" not in code_restauration and "--exit-on-error" in code_restauration
+         and "--no-lock" in code_restauration, "restauration : script dans l'image, base neuve (jamais --clean), dépôt lisible en lecture seule")
 
 dep = svc["sauvegarde"].get("depends_on", {})
 verifier("api" in dep and "api" in svc["statique"].get("depends_on", {}), "le volume storage est créé par l'API (propriétaire uid 1000)")
@@ -314,9 +395,23 @@ manquantes = sorted(vars_compose - vars_exemple - internes)
 verifier(not manquantes, "chaque variable du compose figure dans env.exemple" + (f" (manquantes : {manquantes})" if manquantes else ""))
 
 doc = open(os.path.join(RACINE, "docs", "09-deploiement.md"), encoding="utf-8").read()
+lisezmoi = open(os.path.join(RACINE, "README.md"), encoding="utf-8").read()
+verifier("--clean --if-exists --no-owner" not in doc and "pg_restore --clean" not in doc and doc.count("wisal-restauration bases") >= 2,
+         "guide : restauration par wisal-restauration, plus de « pg_restore --clean »")
+directs = [l.strip()[:80] for t in (doc, lisezmoi) for l in t.splitlines() if re.search(r"git (commit|add)[^`\n]*versions|git push( origin main)?( &&|$|`)", l)]
+verifier(not directs, "guide et README : versions modifiées par PR (versions.sh pr), aucun envoi direct sur main" + (f" (lignes : {directs})" if directs else ""))
 non_doc = sorted(v for v in vars_compose - internes if v not in doc)
 verifier(not non_doc, "chaque variable du compose est expliquée dans docs/09-deploiement.md" + (f" (absentes : {non_doc})" if non_doc else ""))
 exemple_txt = open(os.path.join(DOK, "env.exemple"), encoding="utf-8").read()
+# Une variable facultative (défaut « :- » dans le compose) laissée à une valeur d'exemple activerait une destination, une
+# adresse ou une image inexistante dès le premier Deploy (A12-8) ; seules les obligatoires portent une valeur FACTICE.
+obligatoires = set(re.findall(r"\$\{([A-Z0-9_]+):\?", brut))
+for nom_ex, texte_ex in (("env.exemple", exemple_txt), ("recette/env.exemple", open(os.path.join(DOK, "recette", "env.exemple"), encoding="utf-8").read())):
+    actives = dict(re.findall(r"^([A-Z0-9_]+)=(.+)$", texte_ex, re.M))
+    factices = sorted(k for k, v in actives.items() if k not in obligatoires and k not in ("RESEND_WEBHOOK_SECRET", "WISAL_GITHUB_TOKEN", "EMAIL_REDIRECT_TO")
+                      and re.search(r"factice|remplacer|exemple", v, re.I))
+    verifier(not factices, f"{nom_ex} : aucune valeur d'exemple active pour une variable facultative" + (f" ({factices})" if factices else ""))
+    verifier(re.fullmatch(r"ghcr\.io/umami-software/umami:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", actives.get("UMAMI_IMAGE", "")) is not None, f"{nom_ex} : vraie empreinte de l'image d'Umami")
 mdp = re.search(r"^BACKUP_RESTIC_PASSWORD=(.*)$", exemple_txt, re.M)
 verifier(bool(mdp) and "FACTICE" in mdp.group(1), "env.exemple : mot de passe des sauvegardes factice (refusé par le script)")
 for motif in ("AGE-SECRET-KEY-1", "re_[A-Za-z0-9]{20}", "AIza[0-9A-Za-z_-]{30}", "github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}", "gh[pousr]_[A-Za-z0-9]{36}"):
@@ -486,7 +581,7 @@ verifier("wisal-interdit" in chaine("wisal-test-site-revalidation", fusion), "re
 # ------------------------------------------------------------------ 4. Kit de déploiement et guide J0
 print("Kit de déploiement et guide J0")
 racine = RACINE
-for f in ("scripts/wisal-doctor.sh", "scripts/generer-secrets.sh", "scripts/installer-runner-github.sh", "scripts/versions.sh"):
+for f in ("scripts/wisal-doctor.sh", "scripts/generer-secrets.sh", "scripts/installer-runner-github.sh", "scripts/versions.sh", "scripts/preparer-api.sh"):
     chemin = os.path.join(racine, f)
     verifier(os.path.exists(chemin) and os.access(chemin, os.X_OK), f"{f} présent et exécutable")
     verifier(f in doc, f"{f} expliqué dans docs/09-deploiement.md")
@@ -529,7 +624,7 @@ for nom_fichier in ("versions.env", "versions-recette.env"):
     verifier(set(valeurs) == {"WISAL_BACKEND_VERSION", "WISAL_FRONT_VERSION", "WISAL_ADMIN_VERSION"} and len(lignes) == 3,
              f"{nom_fichier} : exactement les 3 versions (backend, front, admin)")
     verifier(all(re.fullmatch(r"[0-9a-f]{40}", v) for v in valeurs.values()), f"{nom_fichier} : commits complets (SHA de 40 caractères), jamais une branche")
-for mot in ("versions.sh proposer", "versions.sh publier", "versions.sh retour", "WISAL_GITHUB_TOKEN", "bicher20/wisal-deploy"):
+for mot in ("versions.sh proposer", "versions.sh pr", "versions.sh publier", "versions.sh retour", "WISAL_GITHUB_TOKEN", "bicher20/wisal-deploy"):
     verifier(mot in doc, f"guide : {mot}")
 
 if erreurs:

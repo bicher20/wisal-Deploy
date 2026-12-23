@@ -34,6 +34,9 @@ x-hardening: &hardening
   security_opt:
     - no-new-privileges:true
 
+# Limites « cpus » (A12-12) : antivirus, vidéos, tâches de fond et sauvegardes ne peuvent pas prendre tous les cœurs (8 sur le
+# VPS 2000) au détriment du site et de la base. Images externes épinglées par empreinte, revues chaque mois (docs/09 § 14.5).
+
 # Processus non root : aucune capacité Linux nécessaire
 x-sans-capacites: &sans-capacites
   security_opt:
@@ -160,7 +163,7 @@ services:
 
   redis:
     <<: *hardening
-    image: redis:7.4-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     networks: [backend]
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD manquant}", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
@@ -182,7 +185,7 @@ services:
   # Création / mise à jour du schéma OpenFGA (s'exécute puis s'arrête, à chaque déploiement : idempotent)
   openfga-migrate:
     <<: *hardening
-    image: openfga/openfga:v1.18.1
+    image: openfga/openfga:v1.18.1@sha256:efde89d24487da1a8bc37d85b61341f1fb7024943a1ded65f4b7d51a75666688
     command: migrate
     networks: [backend]
     environment:
@@ -196,7 +199,7 @@ services:
   # Autorisations (jamais exposé ; clé partagée avec l'API et le worker)
   openfga:
     <<: *hardening
-    image: openfga/openfga:v1.18.1
+    image: openfga/openfga:v1.18.1@sha256:efde89d24487da1a8bc37d85b61341f1fb7024943a1ded65f4b7d51a75666688
     restart: unless-stopped
     command: run
     networks: [backend]
@@ -224,7 +227,7 @@ services:
   # jusqu'à ~2,5 Go pendant le rechargement quotidien. Accès Internet nécessaire (mise à jour des signatures).
   clamav:
     <<: *hardening
-    image: clamav/clamav:1.4
+    image: clamav/clamav:1.4@sha256:e52e6f2993b54546561fc1f574e5ceba98c05f1b09fc74471f54297cabb3f89b
     restart: unless-stopped
     networks: [default]
     # Flux acceptés jusqu'à 60 Mo (fichiers Lab de 50 Mo ; 25 Mo par défaut dans clamd), puis démarrage normal de l'image
@@ -245,7 +248,7 @@ services:
       start_period: 300s
     deploy:
       resources:
-        limits: { memory: 3G }
+        limits: { memory: 3G, cpus: "2.0" }
     logging: *logging
 
   # ---------------------------------------------------------------- Applications
@@ -292,7 +295,9 @@ services:
       clamav: { condition: service_started }
     deploy:
       resources:
-        limits: { memory: 768M }
+        # 1 Go (23/12/2026) : l'API répartit elle-même cette mémoire entre PDF, vidéos et images (MEMOIRE_MO dans wisal-backend).
+        # Ne jamais la réduire sans réduire d'abord ces bornes : l'API entière serait tuée. Budget du serveur : docs/09 § 14.5
+        limits: { memory: 1G, cpus: "3.0" }
     logging: *logging
 
   # Tâches de fond : e-mails, SLA des leads, résumés, alertes, publications programmées, revalidation du site
@@ -316,17 +321,21 @@ services:
       - sauvegardes:/sauvegardes:ro
     # dokploy-network : pour joindre la route de revalidation du site (wisal-front)
     networks: [default, backend, dokploy-network]
+    # Le worker termine ses tâches en 25 s au plus après SIGTERM ; Docker (10 s par défaut) le couperait avant
+    stop_grace_period: 35s
     healthcheck:
-      # Le worker n'écoute aucun port : on vérifie que le processus Node tourne
-      test: ["CMD-SHELL", "kill -0 1"]
+      # Témoin réécrit toutes les 15 s par le worker, seulement si l'outbox et les files avancent (A09-4). Une image de
+      # l'API antérieure à ce témoin garde l'ancienne sonde (processus présent) : aucun ordre de livraison à respecter.
+      test: ["CMD-SHELL", "if [ -f /app/dist/src/modules/health/worker.temoin.js ]; then test -n \"$$(find /tmp/worker-sante -mmin -2 2>/dev/null)\"; else kill -0 1; fi"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 120s
     depends_on:
       api: { condition: service_healthy }
     deploy:
       resources:
-        limits: { memory: 512M }
+        limits: { memory: 512M, cpus: "2.0" }
     logging: *logging
 
   # Fichiers statiques : media.<domaine> (photos publiques, port 8080) et tiles.<domaine> (carte PMTiles, port 8081).
@@ -426,9 +435,9 @@ services:
   # passe par l'API (le /api/send d'Umami est refusé depuis Internet). Aucun cookie déposé chez les visiteurs.
   umami:
     <<: *sans-capacites
-    # Version épinglée PAR EMPREINTE en production : UMAMI_IMAGE=ghcr.io/umami-software/umami:3.5.1@sha256:…
-    # (scripts/epingler-umami.sh l'obtient sur le serveur ; wisal-doctor avertit tant qu'elle ne l'est pas)
-    image: ${UMAMI_IMAGE:-ghcr.io/umami-software/umami:3.5.1}
+    # Version épinglée PAR EMPREINTE (publique, relevée sur ghcr.io le 23/12/2026). UMAMI_IMAGE ne sert qu'à en changer
+    # (scripts/epingler-umami.sh donne la ligne ; wisal-doctor avertit si l'empreinte manque)
+    image: ${UMAMI_IMAGE:-ghcr.io/umami-software/umami:3.5.1@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD:?UMAMI_DB_PASSWORD manquant (scripts/generer-secrets.sh)}@postgres:5432/umami
@@ -478,6 +487,7 @@ services:
   # copie hors ligne chez Marouane), vers netcup Storage Space (NFS) et/ou un S3 compatible ; rotation GFS
   # BACKUP_KEEP_DAILY/WEEKLY/MONTHLY ; vérification d'intégrité + restauration test chaque BACKUP_CHECK_WEEKDAY.
   # Lancement manuel : Dokploy → service « sauvegarde » → Terminal → wisal-sauvegarde [--verifier]
+  # Restauration : wisal-restauration (docs/09 § 13.4) ; essai mensuel sans rien modifier : wisal-restauration essai
   sauvegarde:
     <<: *sans-capacites
     build: ./sauvegarde
@@ -513,6 +523,8 @@ services:
       BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
       # Alerte e-mail en cas d'échec (via Resend, même clé que l'API) ; vide = pas d'alerte
       BACKUP_ALERT_EMAIL: ${BACKUP_ALERT_EMAIL:-}
+      # Contrôle externe : adresse appelée après chaque sauvegarde réussie ; le service prévient si elle se tait (docs/09 § 13.9)
+      BACKUP_PING_URL: ${BACKUP_PING_URL:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}
     volumes:
@@ -541,7 +553,7 @@ services:
       umami-init: { condition: service_completed_successfully }
     deploy:
       resources:
-        limits: { memory: 512M }
+        limits: { memory: 512M, cpus: "2.0" }
     logging: *logging
 
   # ---------------------------------------------------------------- Supervision

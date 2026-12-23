@@ -120,3 +120,43 @@ endpoints:
       - "[RESPONSE_TIME] < 2000"
     alerts:
       - type: email
+
+  # Worker et droits d'accès non appliqués (23/12/2026) : états d'information de /health/ready, sans effet sur son code
+  # HTTP. « != » et non « == ok » : une API qui n'expose pas encore ces deux champs (ou ne répond pas, ce que signale déjà
+  # api-interne) laisse ces sondes vertes ; elles ne rougissent que sur un état anormal écrit par l'API.
+  - name: worker
+    group: interne
+    url: "http://api:4000/health/ready"
+    interval: 1m
+    conditions:
+      - "[BODY].checks.worker != ko"
+    alerts:
+      - type: email
+        failure-threshold: 5
+        description: "Le worker de Wisal n'avance plus (e-mails, codes de connexion, tâches planifiées). Dokploy, Compose, Logs du service worker, puis Restart. Voir docs/09-deploiement.md § 14.1."
+
+  # Un seul e-mail par incident, puis un message de fin une fois les échecs rejoués ou acquittés : pas d'alerte permanente
+  - name: droits
+    group: interne
+    url: "http://api:4000/health/ready"
+    interval: 1m
+    conditions:
+      - "[BODY].checks.outbox_echecs != a_traiter"
+      - "[BODY].checks.outbox_echecs != ko"
+    alerts:
+      - type: email
+        failure-threshold: 5
+        description: "Des droits d'accès n'ont pas pu être appliqués. Terminal du service api : node dist/scripts/outbox.js lister. Voir docs/09-deploiement.md § 14.1."
+
+  # Antivirus (A11-11) : sans lui, l'API refuse tous les dépôts de documents (503). Seuil de 10 minutes : au démarrage,
+  # ClamAV charge ses signatures pendant 5 minutes avant d'ouvrir son port.
+  - name: antivirus
+    group: interne
+    url: "tcp://clamav:3310"
+    interval: 1m
+    conditions:
+      - "[CONNECTED] == true"
+    alerts:
+      - type: email
+        failure-threshold: 10
+        description: "L'antivirus ne répond plus : les dépôts de documents (CV, data room, devis) sont refusés. Dokploy, Compose, Logs du service clamav. Voir docs/09-deploiement.md § 14.1."

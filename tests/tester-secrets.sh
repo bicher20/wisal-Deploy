@@ -43,6 +43,11 @@ for n in RESEND_API_KEY RESEND_WEBHOOK_SECRET GOOGLE_PLACES_API_KEY GOOGLE_MAPS_
 [[ ! -s "$TMP/appels-reseau" ]]; verifier $? "aucun appel réseau (curl, wget, nc, ssh… espionnés)"
 reseau=$(grep -nE '\b(curl|wget|nc|ssh|scp|mail|sendmail)\b' "$SCRIPT" | grep -v '^[0-9]*:#'); [[ -z "$reseau" ]]; verifier $? "le script ne contient aucune commande réseau"
 
+# Windows : le bloc PowerShell du guide (§ 21) produit exactement les mêmes variables, dans les mêmes blocs
+noms_script=$(sed -n '/^{$/,/^EOF$/p' "$SCRIPT" | grep -oE '^[A-Z_]+=' | sort)
+noms_guide=$(sed -n '/^## 21\. /,/^## 22\. /p' "$ICI/../docs/09-deploiement.md" | sed -n '/^@"/,/^"@/p' | grep -oE '^[A-Z_]+=' | sort)
+[[ -n "$noms_script" && "$noms_script" == "$noms_guide" ]]; verifier $? "bloc PowerShell du guide : mêmes secrets que le script ($(grep -c . <<<"$noms_guide") lignes)"
+
 # Le bloc 1 est accepté tel quel par docker compose (format .env) avec le compose de production
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   cp "$ICI/../dokploy/env.exemple" "$TMP/env"; sed -n '/^# BLOC 1/,/^# BLOC 2/p' "$f" | grep -E '^[A-Z_]+=' >>"$TMP/env"

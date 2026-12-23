@@ -7,9 +7,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE']
   pull_request:
-    paths-ignore: ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE']
   workflow_dispatch:
 
 permissions:
@@ -17,7 +15,9 @@ permissions:
 
 concurrency:
   # Un nouveau push annule l'exécution en cours sur la même branche/PR (jamais sur main).
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Hors PR, un groupe par branche et par commit : dans un groupe commun, GitHub annule l'exécution en attente dès qu'une
+  # autre arrive, et un lancement manuel depuis une branche au même commit annulerait celle de main.
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
     runs-on: ${{ vars.RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","wisal"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Versions déployées (versions.env)
         id: versions
@@ -38,7 +38,7 @@ jobs:
       # Les 3 dépôts applicatifs sont publics (décision du 22/12/2026) : le jeton par défaut du workflow suffit pour
       # les lire. Le secret WISAL_LECTURE_DEPOTS (jeton lecture seule) reste pris s'il existe, au cas où un dépôt
       # repasserait en privé. Seuls le contrat d'environnement et les workflows sont récupérés.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: bicher20/wisal-backend
           ref: ${{ steps.versions.outputs.WISAL_BACKEND_VERSION }}
@@ -47,14 +47,14 @@ jobs:
           sparse-checkout: |
             .github
             src/config
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: bicher20/wisal-front
           ref: ${{ steps.versions.outputs.WISAL_FRONT_VERSION }}
           token: ${{ secrets.WISAL_LECTURE_DEPOTS || github.token }}
           path: .applis/wisal-front
           sparse-checkout: .github
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: bicher20/wisal-admin
           ref: ${{ steps.versions.outputs.WISAL_ADMIN_VERSION }}
@@ -90,3 +90,39 @@ jobs:
       # Préparation de la mesure d'audience (base umami sur un vrai PostgreSQL si disponible, mot de passe admin Umami)
       - name: Mesure d'audience (dokploy/umami)
         run: bash tests/tester-umami.sh
+
+  # Sauvegarde et restauration réelles (PostgreSQL 16 + PostGIS, restic) : job à part pour ne pas allonger « deploiement »
+  sauvegarde:
+    # Toujours une machine GitHub (Docker et ports du poste) ; version fixe : elle fournit pg_dump 16
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Même image que la production (dokploy/postgres/Dockerfile, égalité contrôlée par tests/verifier-config.py)
+        image: postgis/postgis:16-3.5-alpine@sha256:47e961a569fd52ff31f0fe205ed91eeab17d9f5fff6722e6d7ea6b588748b293
+        env:
+          # Base jetable, joignable de cette seule machine : les rôles du test se connectent sans mot de passe
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Outils (pg_dump 16, restic vérifié par l'empreinte du Dockerfile)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          test -x /usr/lib/postgresql/16/bin/pg_dump || { sudo apt-get update -q; sudo apt-get install -y -q --no-install-recommends postgresql-client-16; }
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          version=$(sed -n 's/^ARG RESTIC_VERSION=//p' dokploy/sauvegarde/Dockerfile)
+          empreinte=$(sed -n 's/^ARG RESTIC_SHA256_AMD64=//p' dokploy/sauvegarde/Dockerfile)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/restic.bz2" "https://github.com/restic/restic/releases/download/v${version}/restic_${version}_linux_amd64.bz2"
+          echo "$empreinte  $RUNNER_TEMP/restic.bz2" | sha256sum -c -
+          bunzip2 "$RUNNER_TEMP/restic.bz2"
+          chmod 755 "$RUNNER_TEMP/restic"
+      - name: Sauvegarde, arrêt brutal, alertes, restauration
+        run: RESTIC_BIN="$RUNNER_TEMP/restic" bash tests/tester-sauvegarde.sh
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
