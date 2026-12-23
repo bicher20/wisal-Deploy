@@ -224,7 +224,7 @@ cmd_pr() {
     rm -f "$index"; erreur "commit impossible (git config user.name / user.email ?)"; exit 1
   fi
   rm -f "$index"
-  branche="versions/$ENV_NOM-$(date -u +%Y%m%d-%H%M%S)"
+  branche="versions/$ENV_NOM-$(date -u +%Y%m%d-%H%M%S)-${commit:0:7}"  # deux PR dans la même seconde : deux branches
   git -C "$RACINE" push -q origin "$commit:refs/heads/$branche" || { erreur "envoi de la branche $branche refusé"; exit 1; }
   # Le contenu est sur GitHub : le fichier local reprend l'état commité, sinon le « git pull » d'après la fusion serait refusé
   git -C "$RACINE" checkout -q HEAD -- "$FICHIER_NOM"
