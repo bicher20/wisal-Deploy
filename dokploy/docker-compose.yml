@@ -259,6 +259,10 @@ services:
     build: &construction-api
       context: https://github.com/bicher20/wisal-backend.git#${WISAL_BRANCHE_APPLIS:-production}
       dockerfile: Dockerfile
+      args:
+        # BuildKit garde les références Git du dépôt lu : le Dockerfile en tire le commit construit (/app/VERSION), que
+        # wisal-doctor compare à versions.env. Ni historique ni jeton dans l'image (.dockerignore de l'API)
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"
       secrets: [GIT_AUTH_TOKEN]
     image: wisal-backend:dokploy${WISAL_SUFFIXE:-}
     restart: unless-stopped

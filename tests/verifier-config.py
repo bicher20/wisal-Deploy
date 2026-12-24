@@ -258,15 +258,17 @@ def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
         e.append("sonde api-pret : conditions code 200, [BODY].status == ok et temps de réponse attendues")
     if {"type": "email"} not in (pret.get("alerts") or []):
         e.append("sonde api-pret : alerte e-mail absente")
-    # Worker, droits non appliqués (A09-4) et antivirus (A11-11). « != » : un champ absent de la réponse (API antérieure au
-    # 23/12/2026) ne doit pas mettre la sonde en panne permanente ; « == ok » le ferait.
+    # Worker, droits non appliqués (A09-4, E9) et antivirus (A11-11). « == ok » : un état absent, inconnu ou illisible est une
+    # panne. Seuil d'alerte : plus long que la coupure d'un redéploiement, où le worker ne démarre qu'après l'API.
     for nom, url, conditions in (
-            ("worker", "http://api:4000/health/ready", ["[BODY].checks.worker != ko"]),
-            ("droits", "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs != a_traiter", "[BODY].checks.outbox_echecs != ko"]),
+            ("worker", "http://api:4000/health/ready", ["[BODY].checks.worker == ok"]),
+            ("droits", "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs == ok"]),
             ("antivirus", "tcp://clamav:3310", ["[CONNECTED] == true"])):
         x = sondes.get(nom) or {}
         if x.get("url") != url or x.get("conditions") != conditions:
             e.append(f"sonde {nom} : adresse {url} et conditions {conditions} attendues")
+        if min([a.get("failure-threshold", 3) for a in x.get("alerts") or []] or [0]) < 5:
+            e.append(f"sonde {nom} : seuil d'au moins 5 échecs attendu (redéploiement)")
         if not any(a.get("type") == "email" and a.get("description") for a in x.get("alerts") or []):
             e.append(f"sonde {nom} : alerte e-mail avec consigne absente")
     fournies = set(env) | {"PATH", "HOME"}
@@ -307,8 +309,10 @@ alterations = {
     "sonde /health/ready sans contrôle du corps": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(
         conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 2000"]),
     "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").pop("alerts"),
-    "sonde du worker en panne permanente avec une ancienne API": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker").update(
-        conditions=["[BODY].checks.worker == ok"]),
+    "sonde du worker muette si l'état manque": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker").update(
+        conditions=["[BODY].checks.worker != ko"]),
+    "alerte du worker à chaque redéploiement": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker")["alerts"][0].update(
+        {"failure-threshold": 2}),
     "sonde des droits retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "droits"]),
     "sonde de l'antivirus sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "antivirus").pop("alerts"),
 }
@@ -403,6 +407,7 @@ verifier(not directs, "guide et README : versions modifiées par PR (versions.sh
 non_doc = sorted(v for v in vars_compose - internes if v not in doc)
 verifier(not non_doc, "chaque variable du compose est expliquée dans docs/09-deploiement.md" + (f" (absentes : {non_doc})" if non_doc else ""))
 exemple_txt = open(os.path.join(DOK, "env.exemple"), encoding="utf-8").read()
+verifier("HOST" not in env_api and "WISAL_COMMIT" not in env_api, "api : ni HOST (écoute limitée au conteneur, Traefik ne la joindrait plus) ni WISAL_COMMIT (construction seulement)")
 # Une variable facultative (défaut « :- » dans le compose) laissée à une valeur d'exemple activerait une destination, une
 # adresse ou une image inexistante dès le premier Deploy (A12-8) ; seules les obligatoires portent une valeur FACTICE.
 obligatoires = set(re.findall(r"\$\{([A-Z0-9_]+):\?", brut))
@@ -608,6 +613,7 @@ for n in ("api", "worker"):
     verifier(b.get("context") == "https://github.com/bicher20/wisal-backend.git#production",
              f"{n} : construit depuis le dépôt wisal-backend, branche d'environnement « production » (obtenu {b.get('context')})")
     verifier(b.get("dockerfile") == "Dockerfile", f"{n} : Dockerfile du dépôt de l'API (l'image se construit depuis le dépôt de l'appli)")
+    verifier(str((b.get("args") or {}).get("BUILDKIT_CONTEXT_KEEP_GIT_DIR")) == "1", f"{n} : commit construit lisible par le Dockerfile (/app/VERSION)")
     verifier([x.get("source") for x in b.get("secrets", [])] == ["GIT_AUTH_TOKEN"], f"{n} : jeton de lecture passé en secret de construction (GIT_AUTH_TOKEN)")
     verifier(not any("GITHUB" in k or "GIT_AUTH" in k for k in svc[n].get("environment", {})), f"{n} : jeton GitHub absent de l'environnement d'exécution")
 verifier((c.get("secrets") or {}).get("GIT_AUTH_TOKEN", {}).get("environment") == "WISAL_GITHUB_TOKEN", "secret GIT_AUTH_TOKEN lu dans WISAL_GITHUB_TOKEN (onglet Environment)")
