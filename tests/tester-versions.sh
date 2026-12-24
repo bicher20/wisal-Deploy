@@ -324,6 +324,9 @@ relance publier; [[ $code == 0 ]] && ! grep -q 'rien à redéployer' "$TMP/relan
 verifier $? "publier relancé, tout est déjà placé : demande de vérifier ce qui tourne sur le serveur (J1)"
 [[ "$(grep -oE 'wisal(-admin|-front)? » → Deploy' "$TMP/relance" | cut -d' ' -f1 | tr '\n' ' ')" == "wisal wisal-admin wisal-front " ]]; verifier $? "publier relancé : les trois Deploy restent listés, dans l'ordre (J1)"
 for a in backend front admin; do lu="$(sed -n "s/^WISAL_$(tr '[:lower:]' '[:upper:]' <<<"$a")_VERSION=//p" "$D/versions-recette.env")"; echo "$lu" >"$E/refs/wisal-${a}_recette"; ci "$a" "$lu"; done
+echo "$X" >"$E/refs/wisal-front_recette"; relance publier --recette
+[[ $code == 0 ]] && grep -q 'déjà à jour avant cette commande.*seulement services --recette.*à versions-recette.env' "$TMP/relance"; verifier $? "publier --recette, reprise partielle : le rappel vise la recette, pas la production (K2)"
+V etat --recette >"$TMP/relance" 2>&1; grep -q 'seulement services --recette' "$TMP/relance"; verifier $? "etat --recette : renvoie au contrôle de la recette (K2)"
 relance publier --recette; [[ $code == 0 ]] && grep -q 'seulement services --recette' "$TMP/relance" && grep -q 'wisal-recette » → Deploy' "$TMP/relance"; verifier $? "publier --recette relancé : vérification et Deploy de la recette (J1)"
 # J3 : coupure pendant la lecture de la CI (appel 2 : contrôles, appel 3 : statuts ; etat : appel 2)
 n=$(nb_ecritures)
@@ -342,9 +345,21 @@ V proposer >/dev/null 2>&1; livrer
 panne_pr refus_pr; git -C "$D" checkout -q -- versions.env
 touch "$E/refus_pr"; relance pr; rm -f "$E/refus_pr"; [[ $code == 1 ]] && ! grep -q 'aucune PR' "$TMP/relance"; verifier $? "pr relancée, fichier déjà remis, GitHub refuse encore : échec, jamais « aucune PR à ouvrir » (J2)"
 touch "$E/refus_liste"; relance pr; rm -f "$E/refus_liste"; [[ $code == 1 ]] && grep -q 'GitHub ne répond pas' "$TMP/relance" && ! grep -q 'aucune PR' "$TMP/relance"; verifier $? "pr relancée sans pouvoir chercher la PR : échec clair (J2)"
-relance pr; [[ $code == 0 && "$(cat "$E/pr_branche")" == "$b" ]] && grep -q VERSIONS_PR_OUVERTE "$TMP/relance"; verifier $? "pr relancée, fichier déjà remis à l'état de main : la branche est retrouvée, sa PR ouverte (J2)"
+rien_ouvert() { [[ $code == 1 && $(nb_pr) == "$n" ]] && grep -q "^  - $b, envoyée le " "$TMP/relance" && grep -q "front ${B1:0:12}" "$TMP/relance" && ! grep -q VERSIONS_PR_OUVERTE "$TMP/relance"; }
+relance pr; rien_ouvert; verifier $? "pr sans changement : la branche sans PR est montrée (nom, date, versions), rien n'est ouvert (K1)"
+(eval "$(sed -n 's/^ *l.ouvrir : //p' "$TMP/relance")") >/dev/null 2>&1; [[ $(nb_pr) == $((n + 1)) && "$(cat "$E/pr_branche")" == "$b" ]] && grep -q "^Versions production : backend ${A2:0:12} front ${B1:0:12} admin ${X:0:12}$" "$E/pr_texte"; verifier $? "la commande affichée ouvre la PR de cette branche (K1)"
 sed -i.bak "s/^OPEN/CLOSED/" "$E/pr_ouvertes"; relance pr; [[ $code == 0 ]] && grep -q 'aucune PR à ouvrir' "$TMP/relance"; verifier $? "pr : une branche dont la PR a été fermée n'est pas rouverte"
 panne_pr pr_reponse_perdue; relance pr; [[ $code == 0 && $(nb_pr) == "$n" && "$(envoyees)" == "$b" ]] && grep -q 'PR déjà ouverte' "$TMP/relance"; verifier $? "pr ouverte mais réponse perdue : la relance la retrouve, pas de doublon (J2)"
+# K1 : une vieille branche sans PR ne repart jamais toute seule
+panne_pr refus_pr; vieille="$b"; git -C "$D" checkout -q -- versions.env
+V proposer admin="$C1" >/dev/null 2>&1; V pr >"$TMP/relance" 2>&1; [[ "$(cat "$E/pr_branche")" != "$vieille" ]]; verifier $? "pr avec d'autres versions : la vieille branche n'est pas reprise (K1)"
+sed -i.bak "s/^OPEN/CLOSED/" "$E/pr_ouvertes"; n=$(nb_pr); relance pr; rien_ouvert && [[ $(grep -c 'envoyée le' "$TMP/relance") == 1 ]]; verifier $? "pr sans changement, après une PR plus récente fermée : la vieille branche est montrée, pas ouverte (K1)"
+V proposer admin="$C1" >/dev/null 2>&1; livrer; n=$(nb_pr); relance pr; rien_ouvert && grep -q "ne pas l'ouvrir" "$TMP/relance" && ! grep -q 'gh pr create' "$TMP/relance"; verifier $? "pr sans changement, main a avancé : vieille branche signalée comme périmée, sans commande (K1)"
+V retour >/dev/null 2>&1; livrer; n=$(nb_pr); relance pr; rien_ouvert; verifier $? "pr sans changement, après un retour arrière de main : la vieille branche n'est pas ouverte (K1)"
+# Même versions.env demandé, mais la branche change aussi un autre fichier : pas de reprise
+objet="$(echo ajout | O hash-object -w --stdin)"; GIT_INDEX_FILE="$TMP/index" O read-tree "$vieille"; GIT_INDEX_FILE="$TMP/index" O update-index --add --cacheinfo "100644,$objet,autre.txt"
+O update-ref "refs/heads/$vieille" "$(O commit-tree "$(GIT_INDEX_FILE="$TMP/index" O write-tree)" -p "$vieille^" -m ajout)"
+V proposer front="$B1" >/dev/null 2>&1; relance pr; [[ $code == 0 && $(nb_pr) == $((n + 1)) && "$(cat "$E/pr_branche")" != "$vieille" ]]; verifier $? "pr : une branche qui change aussi un autre fichier n'est pas reprise (K1)"
 propre
 
 echo "Préparer l'API sur le serveur (preparer-api.sh, faux Docker)"

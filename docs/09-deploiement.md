@@ -603,7 +603,7 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
    git pull
    bash scripts/versions.sh publier             # contrôles puis branche « production » de chaque dépôt → VERSIONS_PUBLIEES
    ```
-   **Après une coupure du réseau**, relancer la même commande : `pr` reprend la branche déjà envoyée, `publier` termine. `versions.sh` ne voit que GitHub, pas le serveur : si `publier` répond que les branches étaient déjà à jour, vérifier ce qui tourne avec `bash ~/wisal-doctor.sh --seulement services` avant de conclure que tout est déployé.
+   **Après une coupure du réseau**, relancer la même commande : `pr` reprend la branche déjà envoyée si elle contient exactement votre fichier, `publier` termine. Si votre fichier est déjà celui de `main`, `pr` n'ouvre rien : il montre les branches restées sans PR (date, versions) et la commande pour ouvrir celle que vous choisissez. `versions.sh` ne voit que GitHub, pas le serveur : si `publier` répond que les branches étaient déjà à jour, vérifier ce qui tourne avec `bash ~/wisal-doctor.sh --seulement services` (`--recette` pour la recette) avant de conclure que tout est déployé.
 
    `proposer --depuis-recette` lit la recette notée dans `main` et vérifie que c'est bien elle qui est publiée ; un essai resté sur votre ordinateur est ignoré. Sans cette option, `proposer` prend le dernier `main` de chaque dépôt (ou `front=main` pour une seule application, `backend=v1.4.0` pour une étiquette) et avertit que ces versions n'ont pas été essayées : à garder pour la recette, ou pour une correction urgente assumée, écrite dans la PR.
 

@@ -143,7 +143,7 @@ cmd_etat() {
     [[ $code != 4 ]] || refus="commit introuvable dans ce dépôt"
     [[ -z "$refus" ]] || echo "⚠ $(depot "$a") : ${voulu:0:12} non publiable en l'état, $refus"
   done
-  echo "ℹ Branches GitHub seulement. Ce qui tourne vraiment se vérifie sur le serveur : wisal-doctor, section « Services »."
+  echo "ℹ Branches GitHub seulement. Ce qui tourne vraiment se vérifie sur le serveur : bash ~/wisal-doctor.sh --seulement services$(option_env)"
   [[ $ok == 1 ]] && echo "VERSIONS_A_JOUR" || return 1
 }
 
@@ -244,26 +244,63 @@ refus_ci() {
   [[ -z "$attente" ]] || echo "encore en cours :$attente"
 }
 
-# Cherche une branche versions/… déjà envoyée, partie du fichier actuel de main : une commande précédente a pu échouer
-# entre l'envoi et l'ouverture de la PR. Remplit ATTENTE (branche, « » si aucune) et URL_PR (« » si sa PR reste à ouvrir).
-# $1 : fichier voulu (objet git), ou « » pour toute branche qui changerait le fichier de main
+# Branches versions/… déjà envoyées pour cet environnement, la plus récente d'abord (références locales, relues sur GitHub)
+branches_envoyees() {
+  local espace="refs/remotes/origin/versions/$ENV_NOM-"
+  git -C "$RACINE" fetch -q --prune origin "+refs/heads/versions/$ENV_NOM-*:${espace}*" 2>/dev/null || { erreur "impossible de lire les branches déjà envoyées de wisal-deploy (git fetch). Aucune PR ouverte, $FICHIER_NOM intact : relancer la même commande"; return 1; }
+  git -C "$RACINE" for-each-ref --sort=-refname --format='%(refname)' "${espace}*"
+}
+# PR d'une branche envoyée, ouverte ou non : une ligne « ÉTAT adresse » chacune, rien si elle n'en a jamais eu
+pr_de() {
+  gh pr list --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --head "$1" --state all --json state,url --jq '.[] | [.state, .url] | @tsv' 2>/dev/null \
+    || injoignable "$DEPOT_DEPLOIEMENT" "La branche $1 est envoyée, sa PR n'a pas pu être cherchée."
+}
+# La branche ($1) ne change que le fichier de versions, à partir du fichier actuel de main
+branche_a_jour() {
+  [[ "$(git -C "$RACINE" rev-parse -q --verify "$1^:$FICHIER_NOM")" == "$(git -C "$RACINE" rev-parse "origin/main:$FICHIER_NOM")" ]] \
+    && git -C "$RACINE" merge-base --is-ancestor "$1^" origin/main 2>/dev/null \
+    && [[ "$(git -C "$RACINE" diff --name-only "$1^" "$1")" == "$FICHIER_NOM" ]]
+}
+# Reprise d'une commande coupée entre l'envoi et l'ouverture de la PR : seulement une branche au contenu exact du fichier
+# demandé ici ($1, objet git). Remplit ATTENTE (branche, « » si aucune) et URL_PR (« » si sa PR reste à ouvrir).
 chercher_attente() {
-  local ref b base voulu etat code espace="refs/remotes/origin/versions/$ENV_NOM-"
-  ATTENTE=""; URL_PR=""
-  git -C "$RACINE" fetch -q --prune origin "+refs/heads/versions/$ENV_NOM-*:${espace}*" 2>/dev/null || { erreur "impossible de lire les branches déjà envoyées de wisal-deploy (git fetch). Aucune PR ouverte, $FICHIER_NOM intact : relancer la même commande"; exit 1; }
-  base="$(git -C "$RACINE" rev-parse "origin/main:$FICHIER_NOM")"
+  local refs ref b etat; ATTENTE=""; URL_PR=""
+  refs="$(branches_envoyees)" || exit 1
   while IFS= read -r ref; do
-    [[ -n "$ref" ]] || continue
-    voulu="$(git -C "$RACINE" rev-parse -q --verify "$ref:$FICHIER_NOM")" || continue
-    [[ "$voulu" == "${1:-$voulu}" && "$voulu" != "$base" ]] || continue
-    [[ "$(git -C "$RACINE" rev-parse -q --verify "$ref^:$FICHIER_NOM")" == "$base" ]] || continue
-    b="${ref#refs/remotes/origin/}"; code=0
-    etat="$(gh pr list --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --head "$b" --state all --json state,url --jq '.[] | [.state, .url] | @tsv' 2>/dev/null)" || code=1
-    [[ $code == 0 ]] || injoignable "$DEPOT_DEPLOIEMENT" "La branche $b est envoyée, sa PR n'a pas pu être cherchée."
+    [[ -n "$ref" && "$(git -C "$RACINE" rev-parse -q --verify "$ref:$FICHIER_NOM")" == "$1" ]] || continue
+    branche_a_jour "$ref" || continue
+    b="${ref#refs/remotes/origin/}"; etat="$(pr_de "$b")" || exit 1
     if [[ "$etat" == *OPEN* ]]; then URL_PR="$(sed -n 's/^OPEN[[:space:]]*//p' <<<"$etat" | head -n 1)"
     elif [[ -n "$etat" ]]; then continue; fi   # PR fermée ou fusionnée : décision déjà prise
     ATTENTE="$b"; return 0
-  done <<<"$(git -C "$RACINE" for-each-ref --sort=-refname --format='%(refname)' "${espace}*")"
+  done <<<"$refs"
+}
+# Rien à envoyer d'ici : montre les branches restées sans PR, sans en ouvrir aucune (elles peuvent être anciennes).
+# Code 1 s'il y en a : quelqu'un doit choisir
+lister_attentes() {
+  local refs ref b etat v titre a i trouve=0; local -a lues
+  refs="$(branches_envoyees)" || exit 1
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    b="${ref#refs/remotes/origin/}"
+    # Nom repris dans une commande à copier : caractères simples seulement
+    [[ "$b" =~ ^versions/[A-Za-z0-9._-]+$ ]] || continue
+    [[ "$(git -C "$RACINE" rev-parse -q --verify "$ref:$FICHIER_NOM")" != "$(git -C "$RACINE" rev-parse "origin/main:$FICHIER_NOM")" ]] || continue
+    etat="$(pr_de "$b")" || exit 1
+    [[ -z "$etat" ]] || continue
+    if [[ $trouve == 0 ]]; then trouve=1; echo "$FICHIER_NOM est déjà celui de main : rien n'a été ouvert. Branche(s) envoyée(s) restée(s) sans PR :"; fi
+    v="$(trois "$ref")"; titre="Versions $ENV_NOM :"; i=0
+    read -r -a lues <<<"$v"
+    for a in "${APPLIS[@]}"; do [[ -z "$v" ]] || titre="$titre $a ${lues[$i]:0:12}"; i=$((i + 1)); done
+    echo "  - $b, envoyée le $(git -C "$RACINE" log -1 --date=format:'%d/%m/%Y à %H:%M' --format=%cd "$ref")"
+    echo "      ${titre#Versions "$ENV_NOM" : }"
+    if [[ -n "$v" ]] && branche_a_jour "$ref"; then
+      echo "      l'ouvrir : gh pr create --repo $PROPRIETAIRE/$DEPOT_DEPLOIEMENT --base main --head $b --title \"$titre\" --body \"Branche reprise, voir l'onglet Files changed\""
+    else echo "      ne pas l'ouvrir : partie d'un ancien $FICHIER_NOM, ou contenu inattendu. Refaire avec : bash scripts/versions.sh proposer$(option_env)"; fi
+  done <<<"$refs"
+  if [[ $trouve == 0 ]]; then echo "$FICHIER_NOM est déjà celui de main : aucune PR à ouvrir."; return 0; fi
+  echo "Vérifier les versions et la date avant d'en ouvrir une : elle peut dater d'avant un retour arrière. Une branche inutile se supprime sur GitHub."
+  return 1
 }
 # Envoie le fichier de versions dans une branche neuve, partie de main, et ouvre la PR. La branche et les autres fichiers
 # de l'utilisateur ne sont pas touchés : le commit est construit à côté (index temporaire).
@@ -271,12 +308,9 @@ cmd_pr() {
   verifier_gh; verifier_fichier; actualiser_main
   local contenu c index arbre commit branche titre="" corps="" a avant apres voulues=""
   if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then
-    chercher_attente ""
-    if [[ -n "$ATTENTE" ]]; then ouvrir_pr "$ATTENTE"; return 0; fi
-    echo "$FICHIER_NOM est déjà celui de main : aucune PR à ouvrir."
     # Même contenu que main, pas encore commité ici (PR ouverte et fusionnée à la main) : il gênerait le « git pull »
     git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM" || { git -C "$RACINE" checkout -q HEAD -- "$FICHIER_NOM"; echo "Ce dossier est en retard sur main : git pull"; }
-    return 0
+    lister_attentes; return $?
   fi
   exiger_a_jour
   contenu="$(git -C "$RACINE" hash-object -w --path="$FICHIER_NOM" "$FICHIER")" || { erreur "lecture de $FICHIER_NOM par git impossible"; exit 1; }
@@ -343,7 +377,7 @@ cmd_publier() {
   [[ $SIMULATION == 1 ]] && echo "SIMULATION ($ENV_NOM) : contrôles réels, aucune écriture sur GitHub."
   if ! git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM" || ! git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM"; then
     if [[ $SIMULATION == 1 ]]; then
-      echo "⚠ $FICHIER_NOM diffère de la version poussée sur GitHub : la publication réelle le refusera tant que la PR (versions.sh pr) n'est pas fusionnée et récupérée (git pull)."
+      echo "⚠ $FICHIER_NOM diffère de la version poussée sur GitHub : la publication réelle le refusera tant que la PR (versions.sh pr$(option_env)) n'est pas fusionnée et récupérée (git pull)."
     else
       erreur "$FICHIER_NOM diffère de la version poussée sur GitHub (main) : bash scripts/versions.sh pr$(option_env), fusionner la PR, git pull, puis relancer"
       exit 1
@@ -420,7 +454,7 @@ cmd_publier() {
     esac
   done
   for a in "${APPLIS[@]}"; do [[ " ${changes[*]} " == *" $a "* ]] || deja="$deja $(depot "$a")"; done
-  [[ -z "$deja" ]] || echo "Branche déjà à jour avant cette commande :$deja. À déployer aussi si une publication précédente avait été coupée (sur le serveur, « wisal-doctor --seulement services » compare ce qui tourne à versions.env)."
+  [[ -z "$deja" ]] || echo "Branche déjà à jour avant cette commande :$deja. À déployer aussi si une publication précédente avait été coupée (sur le serveur, « bash ~/wisal-doctor.sh --seulement services$(option_env) » compare ce qui tourne à $FICHIER_NOM)."
   echo "Puis : bash scripts/wisal-doctor.sh --depuis-mon-poste https://$([[ $ENV_NOM == recette ]] && echo test.)wisal.ma"
   echo "VERSIONS_PUBLIEES"
 }
