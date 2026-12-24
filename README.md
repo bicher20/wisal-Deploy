@@ -25,7 +25,7 @@ les machines GitHub, gratuites pour un dépôt public.
 - **Publier une nouvelle version** (10 à 15 minutes, § 11 du guide ; `main` est protégée, tout passe par une PR) :
   ```bash
   git pull
-  bash scripts/versions.sh proposer      # prend le dernier code validé des 3 applications
+  bash scripts/versions.sh proposer --depuis-recette   # exactement les versions déjà essayées en recette (§ 18)
   bash scripts/versions.sh pr            # ouvre la PR et affiche les commandes pour attendre ses contrôles et la fusionner
   git pull                               # une fois la PR fusionnée
   bash scripts/versions.sh publier       # vérifie (code fusionné, CI verte) puis prépare la mise en ligne

@@ -105,7 +105,7 @@ Cloudflare → `wisal.ma` → **DNS** → **Records** → **Add record**, une li
 | A | `stats` | IP_DU_SERVEUR | DNS only | **Proxied à l'étape 6** (Cloudflare Access : tableau de la mesure d'audience, § 22) |
 | CAA | `@` | Flags `0`, Tag « Only allow specific hostnames » (`issue`), CA `letsencrypt.org` | — | — |
 
-Ne pas toucher aux enregistrements **Resend** déjà en place (`resend._domainkey.mail`, `rsend.mail`, `send.mail`, `_dmarc`). Pas d'enregistrement **AAAA** (IPv6) pour l'instant. Les noms de la recette (`test`, `admin-test`, `api-test`, `media-test`) se créent plus tard (§ 18).
+Ne pas toucher aux enregistrements **Resend** déjà en place (`resend._domainkey.mail`, `rsend.mail`, `send.mail`, `_dmarc`). Pas d'enregistrement **AAAA** (IPv6) pour l'instant. Les noms de la recette (`test`, `admin-test`, `api-test`, `media-test`, `stats-test`) se créent plus tard (§ 18).
 
 **Vérification** (depuis votre ordinateur, dans le dossier du dépôt) :
 ```bash
@@ -156,8 +156,8 @@ scp scripts/wisal-doctor.sh scripts/preparer-api.sh scripts/epingler-umami.sh wi
 > **D'abord la recette.** Une fois le point 1 ci-dessous fait, installer et essayer `test.wisal.ma` (§ 18), puis revenir ici au point 2 pour la production. L'ordre complet est au § 11.4, parcours A.
 
 1. Dokploy → **Git** → **GitHub** → *Personal Account* → **Create GitHub App** (`Dokploy-Wisal`) → **Install** → **Only select repositories** : `wisal-deploy`, `wisal-front`, `wisal-admin` (§ 6). Créer aussi le **jeton de lecture** `WISAL_GITHUB_TOKEN` (§ 6, 3 minutes).
-2. Sur votre ordinateur, dans le dossier `wisal-deploy` (cloné avec git), une fois la version à mettre en ligne validée par vous (§ 11.2) : `bash scripts/versions.sh proposer`, `bash scripts/versions.sh pr`, fusionner la PR, `git pull`, puis `bash scripts/versions.sh publier` → crée la branche `production` des 3 dépôts sur ces versions (§ 11). Attendu : `VERSIONS_PUBLIEES`. Ne pas sauter `proposer` : `versions.env` contient encore les versions du 21/12, dont la CI est en échec, et `publier` les refuse.
-3. **Projects** → **Create Project** `Wisal`, puis dans ce projet (§ 7) :
+2. Sur votre ordinateur, dans le dossier `wisal-deploy` (cloné avec git), une fois la recette essayée et votre accord donné (§ 11.2, points 4 et 5) : `bash scripts/versions.sh proposer --depuis-recette`, `bash scripts/versions.sh pr`, fusionner la PR, `git pull`, puis `bash scripts/versions.sh publier` → crée la branche `production` des 3 dépôts sur **exactement les versions essayées en recette** (§ 11). Attendu : `VERSIONS_PUBLIEES`. Garder `--depuis-recette` : sans lui, `proposer` prend le dernier code de `main`, que personne n'a essayé. Ne pas sauter `proposer` : `versions.env` contient encore les versions du 21/12, dont la CI est en échec, et `publier` les refuse. Déjà fait au § 11.4 (parcours A, point 11) ? Passer au point 3.
+3. **Projects** → projet `Wisal`, créé avec la recette (sinon **Create Project** `Wisal`), puis dans ce projet (§ 7) :
    - **Compose** `wisal` : dépôt **`wisal-deploy`**, branche `main`, Compose Path `./dokploy/docker-compose.yml`, type Docker Compose, **Autodeploy désactivé**, onglet *Domains* vide ;
    - **Application** `wisal-front` : **App Name exactement `wisal-front`** (effacer le suffixe proposé), dépôt `wisal-front`, branche **`production`**, Build Type **Dockerfile** ; *Domains* vide ;
    - **Application** `wisal-admin` : **App Name exactement `wisal-admin`**, dépôt `wisal-admin`, branche **`production`**, Dockerfile.
@@ -389,7 +389,7 @@ Dokploy → **Git** → **GitHub** → type de compte **Personal Account** (les 
 
 ## 7. Créer les services
 
-Dokploy → **Projects** → **Create Project** : nom `Wisal`.
+Dokploy → **Projects** → **Create Project** : nom `Wisal`. Un seul projet pour la production et la recette : il existe déjà si la recette a été installée d'abord (§ 18).
 
 ### 7.1 Compose « wisal » (API et données)
 
@@ -593,16 +593,17 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
 `main` de `wisal-deploy` est **protégée** (décision du 23/12/2026) : rien n'y entre sans PR ni contrôles verts, car Dokploy lit cette branche. `versions.env` change donc par une petite PR, que `versions.sh pr` prépare entièrement. Les branches `production` et `recette` des dépôts applicatifs ne sont pas concernées : seul `versions.sh publier` les déplace.
 
 1. Le développeur fait la modification dans le bon dépôt, ouvre une PR ; la **CI doit être verte** ; il fusionne dans `main`.
-2. Sur votre ordinateur, dans le dossier `wisal-deploy` (`git pull` d'abord) :
+2. **D'abord en recette** (§ 18, « Utilisation ») : `proposer --recette`, `pr --recette`, fusion, `git pull`, `publier --recette`, Deploy des services `-test`, essai. Puis, sur votre ordinateur, dans le dossier `wisal-deploy` (`git pull` d'abord) :
    ```bash
-   bash scripts/versions.sh proposer            # versions.env ← dernier commit de main des 3 dépôts ; affiche les liens des changements
-   # variantes : … proposer front=main (cette application seulement, les autres ne changent pas) · … proposer backend=v1.4.0 (étiquette) · … proposer --depuis-recette
+   bash scripts/versions.sh proposer --depuis-recette   # versions.env ← les commits publiés en recette, et eux seuls ; affiche les liens des changements
    bash scripts/versions.sh pr                  # branche + PR ; affiche les commandes à recopier pour la suite
    gh pr checks ADRESSE_DE_LA_PR --watch        # attendre les contrôles (quelques minutes)
    gh pr merge ADRESSE_DE_LA_PR --merge --delete-branch
    git pull
    bash scripts/versions.sh publier             # contrôles puis branche « production » de chaque dépôt → VERSIONS_PUBLIEES
    ```
+   `proposer --depuis-recette` lit la recette notée dans `main` et vérifie que c'est bien elle qui est publiée ; un essai resté sur votre ordinateur est ignoré. Sans cette option, `proposer` prend le dernier `main` de chaque dépôt (ou `front=main` pour une seule application, `backend=v1.4.0` pour une étiquette) et avertit que ces versions n'ont pas été essayées : à garder pour la recette, ou pour une correction urgente assumée, écrite dans la PR.
+
    `publier` refuse (sans rien toucher) si `versions.env` n'est pas celui de `main`, si un commit n'est pas sur `main` de son dépôt, ou si sa CI n'est pas verte. **CI verte** veut dire : les contrôles `qualite`, `secrets` et `dependances` de **GitHub Actions** sont présents et réussis ; à défaut, le statut exact `ci-locale` (CI locale, quand Actions ne tourne pas). Le statut d'un autre service ne compte jamais, et un contrôle en échec, quel qu'il soit, fait toujours refuser. `--sans-controle-ci` passe outre en connaissance de cause ; écrire la raison dans la PR. Cas prévu : revenir à un commit trop ancien pour avoir ces trois contrôles. **Avant chaque publication** : `bash scripts/versions.sh publier --simulation` (mêmes contrôles, rien n'est écrit sur GitHub ; `SIMULATION_OK`, code 1 si un contrôle échoue). Première publication : `etat` indique « branche … absente » et `publier` crée les branches.
 
    **Windows sans droits administrateur** (ni Docker ni WSL) : lanceur PowerShell `scripts/versions.ps1`, qui trouve le `bash.exe` de Git pour Windows (installation « pour moi seul » ou portable) et `gh`, puis lance `versions.sh` ; outils nécessaires : Git pour Windows et GitHub CLI (archives sans installation) — ni jq ni curl. `publier` et `retour` demandent de taper une confirmation (`PUBLIER PRODUCTION`, `RETOUR RECETTE`…) :
@@ -616,7 +617,7 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
    ```
    (`-ExecutionPolicy Bypass` ne vaut que pour la commande lancée.) Les contrôles du dépôt se lancent aussi sans Docker : `python tests/verifier-config.py` et `python tests/verifier-env-api.py --applis DOSSIER` passent en « MODE SANS DOCKER » (compose rendu par `tests/compose_sans_docker.py`, PyYAML) ; `tests/tester-supervision.sh` se limite alors aux contrôles statiques. Ce qui exige Docker (construction et lancement de l'image Gatus, `docker compose config`) reste vérifié par la CI, qui compare aussi les deux rendus.
 3. Si la PR de l'API contient une migration de base : **instantané netcup** puis `wisal-sauvegarde` (§ 13.3), **avant** l'étape 4, qui applique déjà les migrations.
-4. Si l'API change : préparer la mise à jour sur le serveur (§ 11.1), l'ancienne API restant en ligne.
+4. Si l'API change : recopier les scripts sur le serveur (`scp scripts/wisal-doctor.sh scripts/preparer-api.sh scripts/epingler-umami.sh wisal@IP_DU_SERVEUR:~/`), puis y préparer la mise à jour (§ 11.1), l'ancienne API restant en ligne.
 5. Dans Dokploy, cliquer sur **Deploy** des services que `publier` indique (seulement ceux qui ont changé), **dans l'ordre API, admin, site** (§ 11.3) :
 
 | Changement dans… | Service à déployer | Coupure |
@@ -629,7 +630,7 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
 
 6. Suivre l'onglet *Deployments* (« Done »), vérifier la page concernée, puis sur le serveur `bash ~/wisal-doctor.sh --seulement services` : il compare la version **qui tourne** à `versions.env`. `versions.sh etat` → `VERSIONS_A_JOUR` ne prouve que l'état des branches GitHub, pas qu'un Deploy a été fait.
 
-Bonne pratique : passer d'abord par la recette (`proposer --recette`, `publier --recette`, Deploy des services `-test`, § 18), puis `proposer --depuis-recette` : la production reçoit exactement ce qui a été testé.
+**La production reçoit exactement ce qui a été essayé** pour les trois applications. Le reste de `wisal-deploy` (Compose, sauvegardes, supervision) n'est pas dans `versions.env` : Dokploy le lit dans `main` au moment du Deploy. Entre l'essai en recette et la mise en ligne, ne rien y fusionner d'autre que la PR des versions ; sinon, refaire le Deploy et l'essai de la recette.
 
 Autodeploy : laisser **désactivé** partout (le clic sur Deploy après `publier` est le moment choisi de la mise en ligne).
 
@@ -645,8 +646,8 @@ bash ~/preparer-api.sh --recette    # recette
 Le script garde l'image en service (`wisal-backend:precedente`), construit la nouvelle, puis applique ses migrations dans un conteneur à part. L'ancienne API répond pendant ce temps. `API_PREPAREE` : cliquer sur **Deploy**, la coupure se limite au redémarrage. Échec : rien n'a changé pour les visiteurs, ne pas cliquer sur Deploy. L'image gardée n'est remplacée qu'à la fin, quand une image différente est prête et que l'API en service est en bonne santé (« healthy ») au lancement du script : relancer le script sans nouveauté ne la change pas, et après un Deploy raté, relancer le script pour préparer un correctif ne fait pas perdre la bonne image. Limite : une API qui répond mais fonctionne mal est « healthy » ; dans ce cas, `--revenir` **avant** de préparer le correctif.
 
 - **Migration additive** (nouvelles tables, colonnes ou valeurs, comme `0059_outbox_echecs` et `0060_accords_invitations`) : l'ancienne API et l'ancien worker continuent de fonctionner sur la base migrée. C'est le cas normal.
-- **Toute autre migration** : le script s'arrête et montre les instructions. Il n'accepte qu'une liste courte de simples ajouts : table et énumération nouvelles, index non unique sur des colonnes simples, colonne facultative ou avec valeur par défaut, valeur d'énumération, commentaire ; toute contrainte et tout index sur une table créée par la même migration ; une clé étrangère sur une colonne ajoutée par elle. Un index unique ou une contrainte `UNIQUE` sur une nouvelle colonne d'une table existante arrête le script, par prudence. Il s'arrête aussi si une migration déjà appliquée a changé de contenu : elle ne serait pas rejouée. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure. S'arrêter n'est pas un signe de défaut : beaucoup de migrations modifient aussi des données. Sur les 61 migrations de l'API (0000 à 0060), 33 passent, dont `0059_outbox_echecs` et `0060_accords_invitations`, et 28 s'arrêtent, la plupart parce qu'elles écrivent des données (`INSERT`, `UPDATE`, `DELETE`), les autres pour une contrainte, un index unique, un trigger, une extension, ou une colonne d'une énumération créée par une migration plus ancienne (le script ne peut pas la distinguer d'un type qui interdit le vide).
-- **Contrôle des données** : quand il y a une nouvelle migration, le script lance avec la nouvelle image `controle-durcissement` (lecture seule), qui compte les lignes que de nouvelles contraintes refuseraient. Un total différent de 0 arrête tout, même avec `--migrations-verifiees` : corriger chaque ligne citée à la main dans l'admin.
+- **Toute autre migration** : le script s'arrête et montre les instructions. Il n'accepte qu'une liste courte de simples ajouts : table et énumération nouvelles, index non unique sur des colonnes simples, colonne facultative ou avec valeur par défaut, valeur d'énumération, commentaire ; toute contrainte et tout index sur une table créée par la même migration ; une clé étrangère sur une colonne ajoutée par elle, sans valeur par défaut. Un index unique ou une contrainte `UNIQUE` sur une nouvelle colonne d'une table existante arrête le script, par prudence. Il s'arrête aussi si une migration déjà appliquée a changé de contenu : elle ne serait pas rejouée. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure. S'arrêter n'est pas un signe de défaut : beaucoup de migrations modifient aussi des données. Sur les 61 migrations de l'API (0000 à 0060), 33 passent, dont `0059_outbox_echecs` et `0060_accords_invitations`, et 28 s'arrêtent, la plupart parce qu'elles écrivent des données (`INSERT`, `UPDATE`, `DELETE`), les autres pour une contrainte, un index unique, un trigger, une extension, ou une colonne d'une énumération créée par une migration plus ancienne (le script ne peut pas la distinguer d'un type qui interdit le vide).
+- **Contrôle des données** : quand il y a une nouvelle migration, le script lance avec la nouvelle image `controle-durcissement` (lecture seule), qui compte les lignes que de nouvelles contraintes refuseraient. Un total différent de 0 arrête tout, même avec `--migrations-verifiees` : corriger chaque ligne citée à la main dans l'admin. Une réponse vide ou sans total arrête aussi. Une image sans ce contrôle est signalée (« contrôle des données absent de cette image ») et la préparation continue : si des lignes sont refusées, la base annule la migration.
 - Le script lit le Compose du **dernier** Deploy. Si `wisal-deploy` change aussi `docker-compose.yml`, ce changement n'arrive qu'au Deploy lui-même.
 - Un nettoyage des images par Dokploy (*Docker Cleanup*) peut effacer l'image gardée : ne pas le lancer entre la préparation et la vérification.
 
@@ -659,7 +660,7 @@ Le script est essayé avec un faux Docker (`tests/tester-versions.sh`), pas enco
 1. Toutes les corrections prévues sont fusionnées, `main` est vert dans les trois dépôts (§ 11.4, préalables).
 2. **Versions de la recette** : `bash scripts/versions.sh proposer --recette`, `pr --recette`, fusion, `git pull`, `publier --recette --simulation`, puis **accord de Marouane** et `publier --recette`.
 3. **Recette d'abord** : première installation (§ 11.4, parcours A) ou mise à jour (parcours B), puis essai complet sur `test.wisal.ma` (§ 10). Une correction refait un tour depuis l'étape 1.
-4. **Versions de la production** : `bash scripts/versions.sh proposer --depuis-recette`, donc exactement les commits essayés. `pr`, fusion, `git pull`, `publier --simulation`.
+4. **Versions de la production** : `bash scripts/versions.sh proposer --depuis-recette`, donc exactement les commits essayés. Aucun autre `proposer` ensuite pour la production. `pr`, fusion, `git pull`, `publier --simulation`.
 5. **Accord de Marouane pour la mise en ligne**, puis `publier`, et le même parcours pour la production.
 6. `wisal-doctor` sur le serveur et depuis le poste : WISAL PRÊT.
 
@@ -702,19 +703,22 @@ Ne pas lancer `preparer-api.sh` : sans API en service, il répond « première i
 6. Application `wisal-admin-test` → **Deploy** ; se connecter, activer la double authentification, saisir des partenaires d'essai (*CRM → Partenaires*).
 7. Application `wisal-front-test` → **Deploy**, puis Cloudflare Access (§ 18, point 9).
 8. Contrôles : `bash ~/wisal-doctor.sh --recette` ; une demande avec accord d'un partenaire puis sa transmission, une invitation dans une structure, un paiement de test, § 10.
-9. Terminal `sauvegarde` : `wisal-sauvegarde --verifier`. Puis **répéter ici** ce qui n'a jamais tourné sur un vrai serveur : la restauration (§ 13.4) et une mise à jour (parcours B, commandes de la recette).
+9. Terminal `sauvegarde` : `wisal-sauvegarde --verifier`. Puis **répéter ici** ce qui n'a jamais tourné sur un vrai serveur : la restauration (§ 13.4) et une mise à jour (parcours B, commandes de la recette). Pour cette mise à jour, il faut une **version nouvelle de l'API** : publier d'abord en recette un commit plus récent (§ 18, « Utilisation »). Sans nouveauté, `preparer-api.sh --recette` répond `API_INCHANGEE` et il n'y a rien à répéter. Ce commit devient la version essayée, celle que la production recevra : refaire ensuite le point 8.
 10. Corriger et recommencer si besoin, puis arrêter la recette (Dokploy → *Stop*) pour rendre la mémoire.
 
 **Production**
 11. Versions de production publiées (§ 11.2, points 4 et 5, **accord de Marouane**).
-12. Étapes 7 (points 2 à 4) et 8 du guide : services et clés.
+12. Étapes 7 (**points 3 et 4 seulement** : le point 2 est déjà fait, ne pas relancer `proposer`) et 8 du guide : services et clés.
 13. Étape 9 : Compose `wisal` → **Deploy** ; `wisal-admin` → **Deploy** ; textes légaux et super administrateur ; **partenaires** ; puis `wisal-front` → **Deploy**. Les sondes `site` et `admin` alertent tant que ces deux applications ne sont pas en ligne : normal ce jour-là. Contrôle des partenaires, terminal `postgres` : `psql -U wisal -d wisal -Atc "select name, rubrics from partners where active"`.
 14. Étape 10 : `wisal-sauvegarde --verifier`, `bash ~/wisal-doctor.sh`, contrôle depuis votre ordinateur, instantané netcup « J0 ».
 15. Ouverture au public : cases du § 17, sonde externe (§ 14.3) et contrôle externe des sauvegardes (§ 13.9) au vert.
 
 #### Parcours B : mise à jour d'une base existante
 
-1. **Versions publiées** (§ 11.2). Toujours la recette d'abord.
+1. **Versions publiées** (§ 11.2). Toujours la recette d'abord. Puis **recopier les scripts sur le serveur**, à chaque mise à jour : ceux d'une ancienne copie n'ont pas les corrections. Depuis votre ordinateur, dans `wisal-deploy`, après `git pull` :
+   ```bash
+   scp scripts/wisal-doctor.sh scripts/preparer-api.sh scripts/epingler-umami.sh wisal@IP_DU_SERVEUR:~/
+   ```
 2. **Instantané netcup**, puis terminal `sauvegarde` : `wisal-sauvegarde`.
 3. **Comptages avant**, à noter, seulement pour une base créée avant la migration 0060 (lecture seule ; **vérifié** : requêtes essayées sur une base vide). Terminal `postgres` :
    ```bash
@@ -723,12 +727,12 @@ Ne pas lancer `preparer-api.sh` : sans API en service, il répond « première i
    # projets déjà transmis avec l'ancien accord général : coordonnées et pièces se referment jusqu'à l'accord nommé
    psql -U wisal -d wisal -Atc "select count(distinct r.id) from project_forwards f join project_requests r on r.id = f.request_id join leads l on l.id = r.lead_id where l.partner_consent_at is not null and f.status <> 'declined'"
    ```
-4. **Préparer l'API**, l'ancienne restant en ligne ; attendre `API_PREPAREE` :
+4. **Préparer l'API**, l'ancienne restant en ligne ; attendre `API_PREPAREE` (`API_INCHANGEE` : l'API publiée est déjà en service, passer au point 6) :
    ```bash
    bash ~/preparer-api.sh              # production
    bash ~/preparer-api.sh --recette    # recette
    ```
-   - Le script compte d'abord les lignes que de nouvelles contraintes refuseraient. `"total": 0` : continuer. Sinon, corriger chaque ligne citée à la main dans l'admin et relancer.
+   - Le script compte d'abord les lignes que de nouvelles contraintes refuseraient. `"total": 0` : il continue. « contrôle des données absent de cette image » : cette version de l'API n'a pas ce contrôle, il continue aussi. Réponse vide ou illisible : il s'arrête. Total non nul : corriger chaque ligne citée à la main dans l'admin et relancer.
    - Il s'arrête ensuite si une migration n'est pas un simple ajout, et la montre. C'est attendu pour la **0061** (contraintes sur des tables existantes, index remplacé), donc pour une base créée avant elle. Avec un total à 0, la sauvegarde du point 2 et l'accord écrit dans sa PR, relancer avec l'option : `bash ~/preparer-api.sh --migrations-verifiees`, ou `bash ~/preparer-api.sh --recette --migrations-verifiees`.
    - « Journal des migrations incomplet » : la base a perdu une ligne de son journal. Ne rien forcer, l'ancienne API reste en ligne ; demander de l'aide.
 5. **Deploy de l'API** : Compose `wisal`, ou `wisal-recette`. Attendre `api` et `worker` « healthy ».
@@ -742,7 +746,7 @@ Ne pas lancer `preparer-api.sh` : sans API en service, il répond « première i
 #### Revenir en arrière
 
 **Première version : il n'y a pas de version précédente.**
-- **Possible** : fermer ce qui ne va pas, corriger, republier. Dokploy → `wisal-front` → *Stop* ferme le site ; Compose `wisal` → *Stop* arrête aussi l'API, si des données sont en danger. Les données restent dans les volumes. La correction passe par une PR, puis `proposer`, `pr`, `publier`, et le parcours B : compter 30 minutes à 1 heure, plus le temps de corriger (*supposé*, jamais mesuré).
+- **Possible** : fermer ce qui ne va pas, corriger, republier. Dokploy → `wisal-front` → *Stop* ferme le site ; Compose `wisal` → *Stop* arrête aussi l'API, si des données sont en danger. Les données restent dans les volumes. La correction passe par une PR, la recette (`proposer --recette`…, essai), puis `proposer --depuis-recette`, `pr`, `publier`, et le parcours B : compter 30 minutes à 1 heure, plus le temps de corriger (*supposé*, jamais mesuré).
 - **Possible, avec perte** : l'instantané netcup « J0 » ramène tout le serveur à ce moment-là. Comptes, annonces, paiements et accords saisis depuis sont perdus.
 - **Impossible** : `preparer-api.sh --revenir` (aucune image gardée) et `versions.sh retour`. Les seuls états antérieurs de `versions.env` sont ceux du 21/12 : leur CI est en échec, `publier` les refuse, et ils ne doivent pas être forcés. Cette ancienne API ignore l'accord nommé par partenaire et rendrait lisibles des annonces mises en attente.
 
@@ -844,7 +848,7 @@ Dokploy n'envoie ses propres sauvegardes que vers un stockage **S3** ([Database 
 - **netcup Storage Space** (validé le 17/12, 250 Go à 5 €/mois) : panneau client **CCP** → *Products* → loupe du serveur → onglet **Storage** : activer l'IP principale du serveur et relever l'adresse NFS ([aide netcup](https://helpcenter.netcup.com/en/wiki/server/storagespace-usage)) ; sur le serveur, `sudo bash /root/bootstrap-ubuntu.sh --nfs-sauvegardes ADRESSE:/chemin`, puis **Deploy** du Compose (le montage doit exister au démarrage du conteneur). Un fichier témoin `.wisal-externe` garantit qu'on n'écrit jamais sur le disque local en croyant écrire à l'extérieur. Dépôt : `/externe/wisal-restic` (sur l'hôte : `/srv/wisal/externe/wisal-restic`).
 - **S3 compatible (seconde copie conseillée)** : un fournisseur européen indépendant de netcup (Backblaze B2 région EU, Scaleway, OVHcloud, Cloudflare R2…). Créer un bucket privé `wisal-sauvegardes` et une clé limitée à ce bucket, puis renseigner les variables `BACKUP_S3_*` (dépôt `BACKUP_S3_PREFIX-restic` dans le bucket). Avantages : une suspension du compte netcup n'emporte pas les sauvegardes ; le **verrouillage d'objets** du fournisseur (Object Lock) protège contre l'effacement par un attaquant ; la même destination sert à la **sauvegarde du panneau Dokploy** ([documentation](https://docs.dokploy.com/docs/core/backups)). Vérifier le pays de stockage pour la CNDP.
 
-Sans aucune destination externe, la sauvegarde va dans un dépôt de secours sur le serveur (`/sauvegardes/depot-local`), sort en code 3 et alerte : à corriger.
+Sans aucune destination externe, la sauvegarde va dans un dépôt de secours sur le serveur (`/sauvegardes/depot-local`), sort en code 3 et alerte : à corriger. Si le disque du serveur est alors à **90 % ou plus**, elle est refusée (code 1, alerte « aucune sauvegarde cette nuit ») : remplir ce disque arrêterait PostgreSQL et le site.
 
 ### 13.3 Lancer et contrôler
 
@@ -1020,7 +1024,7 @@ Le service `sauvegarde` mesure les disques **chaque jour** au début de la sauve
 | Mesuré | Comment | Limite |
 |---|---|---|
 | Disque du serveur | `df` sur `/sauvegardes`, volume Docker : occupation du disque qui porte Docker, donc aussi PostgreSQL, les fichiers, les images et les journaux | si Docker était un jour sur un autre disque que le système, celui du système ne serait pas vu |
-| Storage Space | `df` sur `/externe`, seulement si le partage est monté ; s'il ne répond plus en 20 secondes, c'est écrit au journal et signalé par e-mail, et la sauvegarde se fait sans lui | la valeur est celle qu'annonce le serveur NFS de netcup : à comparer une fois au panneau CCP |
+| Storage Space | `df` sur `/externe`, seulement si le partage est monté ; s'il ne répond plus en 20 secondes, c'est écrit au journal et signalé par e-mail, et la sauvegarde se fait sans lui : sur le second stockage S3 s'il existe, sinon sur le serveur, sauf si son disque est à 90 % ou plus (aucune sauvegarde cette nuit-là, alerte) | la valeur est celle qu'annonce le serveur NFS de netcup : à comparer une fois au panneau CCP |
 | **Non mesurés** | second stockage S3 ; nombre de fichiers (inodes) ; un remplissage en quelques heures, entre deux passages | `wisal-doctor` (§ 20) à la demande |
 
 **Que faire** : sur le serveur, `df -h /` puis `docker system df`. À libérer dans l'ordre : cache de construction (`docker builder prune`, souvent le plus gros ; il contient le code des dépôts, ne jamais le publier), images inutilisées (`docker image prune -a`, en sachant que l'image gardée pour `--revenir` part aussi), bases `*_avant_*` d'une restauration terminée (`wisal-restauration purger`), cache du site. Storage Space : baisser `BACKUP_KEEP_MONTHLY`, ou l'agrandir. Ne jamais supprimer un fichier de `/var/lib/docker` à la main.
@@ -1120,14 +1124,14 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 | | Production | Recette |
 |---|---|---|
 | Services Dokploy | Compose `wisal`, Applications `wisal-front`, `wisal-admin` | Compose `wisal-recette`, Applications `wisal-front-test`, `wisal-admin-test` |
-| Adresses | wisal.ma, admin., api., media., tiles. | test.wisal.ma, admin-test., api-test., media-test. |
+| Adresses | wisal.ma, admin., api., media., tiles. | test.wisal.ma, admin-test., api-test., media-test., stats-test. |
 | Base, Redis, fichiers | volumes du projet `wisal` | volumes **séparés** (autre projet Compose) |
 | Alias réseau / images | `wisal-api`, `wisal-statique`, `…:dokploy` | `wisal-api-test`, `wisal-statique-test`, `…:dokploy-test` (`WISAL_SUFFIXE=-test`) |
 | E-mails | vrais destinataires | **tous** vers `EMAIL_REDIRECT_TO`, objet « [Recette → adresse d'origine] » |
 | Données | réelles | **d'exemple** (`DEMO_DATA_ALLOWED=true`), supprimables en un clic |
 | Paiement CMI | test puis production | **test uniquement** |
 | Indexation | indexé | `X-Robots-Tag: noindex` sur tous les noms |
-| Accès | public | **Cloudflare Access** sur test. et admin-test. ; api-test. et media-test. publics (appelés par le navigateur) |
+| Accès | public | **Cloudflare Access** sur test., admin-test. et stats-test. ; api-test. et media-test. publics (appelés par le navigateur) |
 | Connexion Google | active | désactivée (`GOOGLE_CLIENT_ID` vide) |
 | Sauvegardes | `/srv/wisal/externe/wisal-restic`, 7/4/6 | `/srv/wisal/externe/recette/wisal-restic`, 3/2/1 |
 | Supervision (§ 14) | sondes de wisal.ma, api., admin., media. ; alertes à `SUPERVISION_ALERT_EMAIL` | sondes des adresses `-test` ; **aucune alerte** (`SUPERVISION_ALERT_EMAIL` vide) |
@@ -1136,10 +1140,14 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 
 **Mise en place** (Marouane, 45 min), **avant la production** : serveur prêt (étapes 1 à 6 du guide) et GitHub relié (étape 7, point 1). Place dans l'ensemble : § 11.4, parcours A.
 1. Secrets : `bash scripts/generer-secrets.sh --recette` (valeurs **différentes** de la production).
-2. Cloudflare → DNS : A `test`, `admin-test`, `api-test`, `media-test` → IP_DU_SERVEUR, **DNS only** au départ.
+2. Cloudflare → DNS : A `test`, `admin-test`, `api-test`, `media-test`, `stats-test` → IP_DU_SERVEUR, **DNS only** au départ.
 3. Sur le serveur : `sudo install -d -o 1000 -g 1000 /srv/wisal/externe/recette && sudo touch /srv/wisal/externe/recette/.wisal-externe` (dépôt de sauvegarde séparé sur le Storage Space).
 4. Versions de recette : sur votre ordinateur, `bash scripts/versions.sh proposer --recette` (ou `… --recette backend=<branche ou commit à tester>`), `bash scripts/versions.sh pr --recette`, fusion et `git pull`, puis `bash scripts/versions.sh publier --recette` (branche `recette` des 3 dépôts ; un commit hors `main` est permis en recette).
-5. Dokploy → projet Wisal → **Compose `wisal-recette`** : même dépôt (`wisal-deploy`, branche `main`) et même Compose Path que `wisal` ; *Environment* : contenu de `dokploy/recette/env.exemple` puis, en dessous, le bloc 1 du fichier de secrets de recette ; `EMAIL_REDIRECT_TO` = votre adresse ; identifiants CMI **de test** ; clé Resend (la même que la production : quota partagé de 100 e-mails/jour en offre gratuite).
+5. Dokploy → **Projects** → **Create Project** `Wisal` s'il n'existe pas encore (la recette passe avant la production, qui utilisera le même projet), puis dedans *Create Service* → **Compose `wisal-recette`** : dépôt `wisal-deploy`, branche `main`, Compose Path `./dokploy/docker-compose.yml`, type Docker Compose, **Autodeploy désactivé**, *Domains* vide (détail : § 7.1). *Environment* : contenu de `dokploy/recette/env.exemple` puis, en dessous, le bloc 1 du fichier de secrets de recette. Remplacer ensuite les valeurs factices :
+   - `WISAL_GITHUB_TOKEN` : le jeton de lecture créé à l'étape 7, point 1 (§ 6), le même que la production. Sans lui, la construction de l'API échoue ;
+   - `EMAIL_REDIRECT_TO` : votre adresse ;
+   - `RESEND_API_KEY` : Resend → *API Keys* → *Create* (permission **Sending access**, domaine `mail.wisal.ma`), la même que la production : quota partagé de 100 e-mails/jour en offre gratuite ;
+   - `CMI_CLIENT_ID`, `CMI_STORE_KEY` : identifiants **de test** du CMI, ou vides s'ils ne sont pas arrivés (paiement par carte désactivé).
 6. **Applications `wisal-front-test`** et **`wisal-admin-test`** (App Names exacts), comme § 7.2–7.3 mais branche **`recette`**, avec les Build-time Arguments `NEXT_PUBLIC_API_URL=https://api-test.wisal.ma`, `NEXT_PUBLIC_SITE_URL=https://test.wisal.ma`, `NEXT_PUBLIC_MEDIA_URL=https://media-test.wisal.ma` ; pour le site, *Environment* : `API_INTERNAL_URL=http://wisal-api-test:4000` + bloc 2 du fichier de secrets de recette.
 7. *Traefik File System* → `dynamic/wisal-recette.yml` ← contenu de `dokploy/traefik/wisal-recette.yml`.
 8. Deploy, un à la fois : `wisal-recette`, puis `wisal-admin-test`. Terminal du conteneur `api` de la recette (ci-dessous), connexion à l'admin, partenaires d'essai, puis Deploy de `wisal-front-test`.
@@ -1149,7 +1157,7 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
    cat /tmp/comptes-demo.txt && rm /tmp/comptes-demo.txt   # comptes de démonstration : les noter dans le gestionnaire de mots de passe
    node dist/scripts/create-super-admin.js --email prenom@wisal.ma --first Prénom --last Nom --phone 06XXXXXXXX
    ```
-9. Une fois les 4 certificats obtenus (1 à 2 min) : DNS → `test` et `admin-test` en **Proxied** ; Zero Trust → Access → application *Self-hosted* « Recette Wisal » avec les **deux** domaines `test.wisal.ma` et `admin-test.wisal.ma`, politique Allow (vos adresses e-mail) ; plus une application **Bypass** « Renouvellement recette » sur les chemins `.well-known/acme-challenge/` de ces deux domaines (comme à l'étape 6).
+9. Une fois les 5 certificats obtenus (1 à 2 min) : DNS → `test`, `admin-test` et `stats-test` (tableau de la mesure d'audience, § 22) en **Proxied** ; Zero Trust → Access → application *Self-hosted* « Recette Wisal » avec les **trois** domaines `test.wisal.ma`, `admin-test.wisal.ma` et `stats-test.wisal.ma`, politique Allow (vos adresses e-mail) ; plus une application **Bypass** « Renouvellement recette » sur les chemins `.well-known/acme-challenge/` de ces trois domaines (comme à l'étape 6). Sans `stats-test`, `wisal-doctor --recette` ne peut pas répondre WISAL PRÊT.
 10. Vérification : sur le serveur `bash ~/wisal-doctor.sh --recette`, depuis l'ordinateur `bash scripts/wisal-doctor.sh --depuis-mon-poste https://test.wisal.ma` → **WISAL PRÊT**.
 
 **Utilisation** : tester une branche = `bash scripts/versions.sh proposer --recette front=<branche>` (convertie en commit), `pr --recette`, fusion, `git pull`, `publier --recette`, puis Deploy des services `-test` concernés. Une base de recette déjà remplie se met à jour par le parcours B du § 11.4 (`preparer-api.sh --recette`). Ne jamais changer la branche dans Dokploy (elle reste `recette`). Vider les données d'exemple : Admin de recette → bouton « Supprimer les données d'exemple » (ou `node dist/scripts/seed-demo-client.js --supprimer`). **Mémoire** : la recette ajoute environ 5 Go (ClamAV compris) ; l'arrêter (Dokploy → *Stop* sur les 3 services) en dehors des séances de test. Ne jamais copier la base de production dans la recette (loi 09-08 : données personnelles).
@@ -1267,7 +1275,7 @@ dans le Compose (services `umami-init`, `umami`, `umami-admin`), base dédiée `
 1. DNS : `stats` (A, IP du serveur) en « DNS only », puis **Proxied** après l'obtention du certificat (étape 6).
 2. Cloudflare Zero Trust → Access → Applications → Add → Self-hosted : domaine `stats.wisal.ma`, politique *Allow*
    limitée aux adresses de l'équipe ; seconde application *Bypass* « Everyone » pour le chemin
-   `.well-known/acme-challenge/` (renouvellement du certificat). Recette : idem pour `stats-test.wisal.ma`.
+   `.well-known/acme-challenge/` (renouvellement du certificat). Recette : `stats-test.wisal.ma`, déjà compris dans le § 18 (points 2 et 9).
 3. Secrets : `UMAMI_DB_PASSWORD`, `UMAMI_APP_SECRET`, `UMAMI_ADMIN_PASSWORD` (bloc 1 de `scripts/generer-secrets.sh`).
 4. Image épinglée : rien à faire, `env.exemple` et le Compose portent la vraie empreinte de la version 3.5.1.
 5. Fichier Traefik `wisal.yml` recopié (routeurs `wisal-stats` et `wisal-stats-collecte`).
