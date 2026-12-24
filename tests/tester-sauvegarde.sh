@@ -229,6 +229,13 @@ rm -f "$MARQUE"; disques 91 10 429; [ "$COURRIELS" = 1 ] && [ ! -e "$MARQUE" ] &
 disques panne 10; [ "$COURRIELS" = 0 ] && grep -q 'disque du serveur : occupation illisible' "$T/sortie-disque" && grep -q 'mot de passe\|BACKUP_RESTIC_PASSWORD' "$T/sortie-disque" && ok "mesure impossible : dit au journal, le script continue" || { cat "$T/sortie-disque"; ko "mesure impossible"; }
 rm -f "$T/externe/.wisal-externe"; disques 10 99; [ "$COURRIELS" = 0 ] && ! grep -q 'stockage externe' "$T/sortie-disque" && ok "stockage externe non monté : pas mesuré (ce serait le disque du serveur)" || ko "dossier local pris pour le stockage externe"
 touch "$T/externe/.wisal-externe"
+rm -f "$MARQUE"; disques 10 95; [ "$COURRIELS" = 1 ] && grep -q 'les prochaines sauvegardes' "$T/arguments-curl" && ! grep -q 'PostgreSQL' "$T/arguments-curl" && ok "seul le stockage externe est plein : l'e-mail parle des sauvegardes" || { cat "$T/arguments-curl"; ko "texte de l'e-mail"; }
+# Partage NFS qui ne répond plus : tout accès attend sans fin
+# shellcheck disable=SC2016  # script écrit tel quel
+printf '#!/bin/sh\ncase "$2" in */externe/*) sleep 300 ;; esac\nexec /usr/bin/test "$@"\n' > "$T/disque/test"; chmod +x "$T/disque/test"
+rm -f "$MARQUE"; AVANT=$(date +%s); disques 95 10; DUREE=$(( $(date +%s) - AVANT ))
+[ "$COURRIELS" = 1 ] && grep -q 'disque du serveur 95 %' "$T/arguments-curl" && grep -q 'stockage externe : ne répond pas' "$T/sortie-disque" && [ "$DUREE" -lt 120 ] && ok "stockage externe bloqué : dit au journal, l'alerte du serveur part ($DUREE s)" || { cat "$T/sortie-disque"; ko "stockage externe bloqué ($DUREE s)"; }
+rm -f "$T/disque/test"
 echo 97 > "$T/disque/serveur"; echo 97 > "$T/disque/externe"; rm -f "$MARQUE"
 "${COMMUN[@]}" "${AVIS[@]}" PATH="$T/disque:$PATH" SAUVEGARDE_URL_ALERTE="http://127.0.0.1:$PORT/200" "$SCRIPT" > "$T/sortie-disque" 2>&1 && grep -q '1 destination(s) externe(s)' "$T/sortie-disque" && ok "disques à 97 % : alerte, et la sauvegarde se fait quand même" || { cat "$T/sortie-disque"; ko "sauvegarde empêchée par la mesure"; }
 
