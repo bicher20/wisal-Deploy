@@ -137,7 +137,7 @@ endpoints:
       - "[BODY].checks.openfga == ok"
     alerts:
       - type: email
-        description: "Le moteur des autorisations ne répond pas à l'API : toutes les actions protégées sont refusées. Dokploy, Compose, Logs du service openfga, puis Restart. Voir docs/09-deploiement.md § 14.1."
+        description: "Si api-interne ou api-pret alerte aussi, commencer par elles (API ou PostgreSQL en cause). Le moteur des autorisations ne répond pas à l'API : toutes les actions protégées sont refusées. Dokploy, Compose, Logs du service openfga, puis Restart. Voir docs/09-deploiement.md § 14.1."
 
   # Worker et droits d'accès non appliqués : états d'information de /health/ready, sans effet sur son code HTTP. « == ok »
   # depuis le 24/12/2026 (l'API de main les expose) : un état absent ou illisible est une panne, jamais un vert par défaut.
@@ -151,7 +151,7 @@ endpoints:
     alerts:
       - type: email
         failure-threshold: 5
-        description: "Le worker de Wisal n'avance plus (e-mails, codes de connexion, tâches planifiées). Dokploy, Compose, Logs du service worker, puis Restart. Voir docs/09-deploiement.md § 14.1."
+        description: "Si api-interne ou api-pret alerte aussi, commencer par elles (API ou PostgreSQL en cause). Le worker de Wisal n'avance plus (e-mails, codes de connexion, tâches planifiées). Dokploy, Compose, Logs du service worker, puis Restart. Voir docs/09-deploiement.md § 14.1."
 
   # Un seul e-mail par incident, puis un message de fin une fois les échecs rejoués ou acquittés : pas d'alerte permanente
   - name: droits
@@ -163,7 +163,7 @@ endpoints:
     alerts:
       - type: email
         failure-threshold: 5
-        description: "Des droits d'accès n'ont pas pu être appliqués. Terminal du service api : node dist/scripts/outbox.js lister. Voir docs/09-deploiement.md § 14.1."
+        description: "Si api-interne ou api-pret alerte aussi, commencer par elles (API ou PostgreSQL en cause). Des droits d'accès n'ont pas pu être appliqués. Terminal du service api : node dist/scripts/outbox.js lister. Voir docs/09-deploiement.md § 14.1."
 
   # Antivirus (A11-11) : sans lui, l'API refuse tous les dépôts de documents (503). Seuil de 10 minutes : au démarrage,
   # ClamAV charge ses signatures pendant 5 minutes avant d'ouvrir son port.

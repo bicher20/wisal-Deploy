@@ -277,6 +277,10 @@ def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
             e.append(f"sonde {nom} : seuil d'au moins {seuil} échecs attendu (redéploiement)")
         if not any(a.get("type") == "email" and a.get("description") for a in x.get("alerts") or []):
             e.append(f"sonde {nom} : alerte e-mail avec consigne absente")
+    # Ces états viennent de l'API : quand elle ou PostgreSQL est la vraie cause, l'e-mail doit y renvoyer d'abord (A23, F6)
+    for nom in ("openfga", "worker", "droits"):
+        if not any("api-interne ou api-pret" in (a.get("description") or "") for a in (sondes.get(nom) or {}).get("alerts") or []):
+            e.append(f"sonde {nom} : l'e-mail ne renvoie pas d'abord à api-interne et api-pret")
     fournies = set(env) | {"PATH", "HOME"}
     lignes_utiles = "\n".join(l for l in texte_conf.splitlines() if not l.lstrip().startswith("#"))
     manquantes = sorted(set(re.findall(r"\$\{([A-Z0-9_]+)\}", lignes_utiles)) - fournies)
@@ -416,6 +420,13 @@ non_doc = sorted(v for v in vars_compose - internes if v not in doc)
 verifier(not non_doc, "chaque variable du compose est expliquée dans docs/09-deploiement.md" + (f" (absentes : {non_doc})" if non_doc else ""))
 exemple_txt = open(os.path.join(DOK, "env.exemple"), encoding="utf-8").read()
 verifier("HOST" not in env_api and "WISAL_COMMIT" not in env_api, "api : ni HOST (écoute limitée au conteneur, Traefik ne la joindrait plus) ni WISAL_COMMIT (construction seulement)")
+p11 = doc.partition("### 11.4")[2].partition("\n## 12")[0]
+pa = p11.partition("#### Parcours A")[2].partition("#### Parcours B")[0]
+pb = p11.partition("#### Parcours B")[2].partition("#### ")[0]
+verifier("create-super-admin" in pa and "seed-legal" in pa and "Partenaires" in pa and "wisal-sauvegarde" in pa and "bash ~/preparer-api.sh" not in pa and "structures-reprise.js" not in pa,
+         "guide § 11.4, parcours A : base vide, sans outil qui demande une API existante")
+verifier(all(m in pb for m in ("bash ~/preparer-api.sh", "bash ~/preparer-api.sh --recette", "--migrations-verifiees", "structures-reprise.js --appliquer", "wisal-sauvegarde"))
+         and pb.index("wisal-sauvegarde") < pb.index("bash ~/preparer-api.sh"), "guide § 11.4, parcours B : sauvegarde avant la préparation, commandes de la recette écrites")
 # Une variable facultative (défaut « :- » dans le compose) laissée à une valeur d'exemple activerait une destination, une
 # adresse ou une image inexistante dès le premier Deploy (A12-8) ; seules les obligatoires portent une valeur FACTICE.
 obligatoires = set(re.findall(r"\$\{([A-Z0-9_]+):\?", brut))
