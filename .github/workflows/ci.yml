@@ -131,3 +131,144 @@ jobs:
           PGHOST: 127.0.0.1
           PGPORT: '5432'
           PGUSER: postgres
+
+  # Le kit Windows n'est essayé que s'il change : ce petit job lit la liste des fichiers de la PR ou du push sur main
+  perimetre-kit:
+    runs-on: ${{ vars.RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","wisal"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      kit: ${{ steps.fichiers.outputs.kit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # Commit de fusion de la PR, ou dernier commit de main : son premier parent est l'état d'avant
+      - name: Le kit Windows a-t-il changé ?
+        id: fichiers
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then echo "kit=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --quiet HEAD^1 HEAD -- local tests/tester-kit-local.ps1 tests/journaux-kit-local.ps1 .github/workflows/ci.yml; then
+            echo "kit=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "kit=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Essai complet du kit local (local/wisal-local.ps1) : outils téléchargés, npm ci, site et admin lancés. Non obligatoire.
+  # La machine GitHub est administrateur et contient déjà Node, Git et les bibliothèques Visual C++ : ce job ne prouve ni que
+  # le kit se passe des droits administrateur, ni qu'un Windows nu a toutes les DLL. Ces deux points se vérifient sur un poste.
+  kit-windows:
+    needs: perimetre-kit
+    if: needs.perimetre-kit.outputs.kit == 'true'
+    # Toujours une machine GitHub : le serveur est sous Linux
+    runs-on: windows-2022
+    timeout-minutes: 240
+    defaults:
+      run:
+        # Windows PowerShell 5.1, celui des postes (« pwsh » serait PowerShell 7)
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Dossier neuf dans le profil, au nom avec espace et accent (écrit par son code : ce script est lu sans BOM)
+      - name: Dossier d'essai
+        run: |
+          $racine = Join-Path $env:USERPROFILE ('wisal essai ' + [char]0xE9)
+          $temp = Join-Path $env:USERPROFILE 'AppData\Local\Temp'
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "KIT_ESSAI=$racine`nTEMP=$temp`nTMP=$temp`n")
+          "PowerShell $($PSVersionTable.PSVersion)"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Free
+      - name: Contrôles sans installation (noms pièges, archives, droits, isolement)
+        timeout-minutes: 30
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Rapide
+          exit $LASTEXITCODE
+      - name: Outils vérifiés et code cloné
+        id: preparation
+        # Même si les contrôles précédents échouent : un seul lancement montre tous les défauts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "preparation"
+          exit $LASTEXITCODE
+      - name: Installation réelle, npm ci compris
+        id: installation
+        if: ${{ !cancelled() && steps.preparation.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "installation"
+          exit $LASTEXITCODE
+      - name: Masquer les secrets générés sur cette machine
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\journaux-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Masquer
+          exit $LASTEXITCODE
+      - name: Codes de connexion et compte super admin
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "codes,admin"
+          exit $LASTEXITCODE
+      - name: Pannes (worker tué, arrêt brutal, port pris, verrou)
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "worker,arret-brutal,arret,port-pris,verrou"
+          exit $LASTEXITCODE
+      - name: Base distante refusée
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "base-distante"
+          exit $LASTEXITCODE
+      - name: Sauvegarde et restauration
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "sauvegarde,sauvegarde-abimee"
+          exit $LASTEXITCODE
+      - name: Restauration interrompue
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "restauration-interrompue"
+          exit $LASTEXITCODE
+      - name: Migrations ratées et retour à la version précédente
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "migrations"
+          exit $LASTEXITCODE
+      - name: Réinitialisation
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "remise-a-neuf"
+          exit $LASTEXITCODE
+      - name: Base vide ou incomplète
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 50
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "base-vide"
+          exit $LASTEXITCODE
+      - name: Tests de l'API et mise à jour
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "tests-api,mise-a-jour"
+          exit $LASTEXITCODE
+      - name: Journaux du kit, sans secret
+        id: journaux
+        if: ${{ failure() }}
+        timeout-minutes: 5
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\journaux-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Vers "$env:RUNNER_TEMP\journaux-kit"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() && steps.journaux.outcome == 'success' }}
+        with:
+          name: journaux-kit-windows
+          path: ${{ runner.temp }}/journaux-kit
+          retention-days: 7
+          if-no-files-found: ignore

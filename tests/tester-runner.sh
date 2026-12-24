@@ -108,11 +108,12 @@ for depot, nom in attendus:
         print(("  KO  " if obligatoires else "  --  ") + f"{depot}/.github/workflows/{nom} absent de {applis}" + ("" if obligatoires else " (non vérifié)"))
 for f in fichiers:
     w = yaml.safe_load(open(f, encoding='utf-8'))
-    nom = 'wisal-deploy/' + os.path.relpath(f, racine) if f.startswith(racine + os.sep) else os.path.relpath(f, applis)
+    nom = 'wisal-deploy/' + os.path.relpath(f, racine).replace(os.sep, '/') if f.startswith(racine + os.sep) else os.path.relpath(f, applis)
     for job, j in w['jobs'].items():
-        # « sauvegarde » (wisal-deploy) : toujours une machine GitHub, jamais le serveur (il lance un PostgreSQL et construit une image)
-        fixe = job == 'sauvegarde' and nom.startswith('wisal-deploy/.github/')
-        ok = j.get('runs-on') == ('ubuntu-24.04' if fixe else ATTENDU)
+        # Jobs de wisal-deploy toujours sur une machine GitHub, jamais le serveur : « sauvegarde » lance un PostgreSQL et construit
+        # une image ; « kit-windows » demande Windows
+        fixe = {'sauvegarde': 'ubuntu-24.04', 'kit-windows': 'windows-2022'}.get(job) if nom.startswith('wisal-deploy/.github/') else None
+        ok = j.get('runs-on') == (fixe or ATTENDU)
         erreurs += not ok
         print(("  ok  " if ok else "  KO  ") + f"{nom} : job {job} " + ("toujours sur une machine GitHub" if fixe else "sur runner conditionnel"))
     for job, j in w['jobs'].items():
