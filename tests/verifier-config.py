@@ -256,19 +256,31 @@ def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
         e.append("sonde de disponibilité de l'API (http://api:4000/health/ready) absente")
     if not ("[STATUS] == 200" in cond_pret and "[BODY].status == ok" in cond_pret and any(c.startswith("[RESPONSE_TIME] <") for c in cond_pret)):
         e.append("sonde api-pret : conditions code 200, [BODY].status == ok et temps de réponse attendues")
-    if {"type": "email"} not in (pret.get("alerts") or []):
+    # Une condition par dépendance : l'e-mail de Gatus liste les conditions en échec, donc nomme PostgreSQL, Redis ou l'outbox
+    absentes = [k for k in ("database", "redis", "outbox") if f"[BODY].checks.{k} == ok" not in cond_pret]
+    if absentes:
+        e.append(f"sonde api-pret : dépendances non nommées dans l'alerte : {absentes}")
+    if not any(a.get("type") == "email" and a.get("description") for a in pret.get("alerts") or []):
         e.append("sonde api-pret : alerte e-mail absente")
-    # Worker, droits non appliqués (A09-4) et antivirus (A11-11). « != » : un champ absent de la réponse (API antérieure au
-    # 23/12/2026) ne doit pas mettre la sonde en panne permanente ; « == ok » le ferait.
-    for nom, url, conditions in (
-            ("worker", "http://api:4000/health/ready", ["[BODY].checks.worker != ko"]),
-            ("droits", "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs != a_traiter", "[BODY].checks.outbox_echecs != ko"]),
-            ("antivirus", "tcp://clamav:3310", ["[CONNECTED] == true"])):
+    # Worker, droits non appliqués (A09-4, E9) et antivirus (A11-11). « == ok » : un état absent, inconnu ou illisible est une
+    # panne. Seuil d'alerte : plus long que la coupure d'un redéploiement, où le worker ne démarre qu'après l'API.
+    # OpenFGA : lu par l'API, qui est sur le réseau des bases ; Gatus n'y est pas et ne doit pas y être.
+    for nom, seuil, url, conditions in (
+            ("openfga", 3, "http://api:4000/health/ready", ["[BODY].checks.openfga == ok"]),
+            ("worker", 5, "http://api:4000/health/ready", ["[BODY].checks.worker == ok"]),
+            ("droits", 5, "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs == ok"]),
+            ("antivirus", 5, "tcp://clamav:3310", ["[CONNECTED] == true"])):
         x = sondes.get(nom) or {}
         if x.get("url") != url or x.get("conditions") != conditions:
             e.append(f"sonde {nom} : adresse {url} et conditions {conditions} attendues")
+        if min([a.get("failure-threshold", 3) for a in x.get("alerts") or []] or [0]) < seuil:
+            e.append(f"sonde {nom} : seuil d'au moins {seuil} échecs attendu (redéploiement)")
         if not any(a.get("type") == "email" and a.get("description") for a in x.get("alerts") or []):
             e.append(f"sonde {nom} : alerte e-mail avec consigne absente")
+    # Ces états viennent de l'API : quand elle ou PostgreSQL est la vraie cause, l'e-mail doit y renvoyer d'abord (A23, F6)
+    for nom in ("openfga", "worker", "droits"):
+        if not any("api-interne ou api-pret" in (a.get("description") or "") for a in (sondes.get(nom) or {}).get("alerts") or []):
+            e.append(f"sonde {nom} : l'e-mail ne renvoie pas d'abord à api-interne et api-pret")
     fournies = set(env) | {"PATH", "HOME"}
     lignes_utiles = "\n".join(l for l in texte_conf.splitlines() if not l.lstrip().startswith("#"))
     manquantes = sorted(set(re.findall(r"\$\{([A-Z0-9_]+)\}", lignes_utiles)) - fournies)
@@ -306,9 +318,13 @@ alterations = {
     "sonde /health/ready retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "api-pret"]),
     "sonde /health/ready sans contrôle du corps": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(
         conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 2000"]),
-    "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").pop("alerts"),
-    "sonde du worker en panne permanente avec une ancienne API": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker").update(
-        conditions=["[BODY].checks.worker == ok"]),
+    "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(alerts=[]),
+    "sonde du worker muette si l'état manque": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker").update(
+        conditions=["[BODY].checks.worker != ko"]),
+    "alerte du worker à chaque redéploiement": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker")["alerts"][0].update(
+        {"failure-threshold": 2}),
+    "PostgreSQL non nommé dans l'alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret")["conditions"].remove("[BODY].checks.database == ok"),
+    "sonde d'OpenFGA retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "openfga"]),
     "sonde des droits retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "droits"]),
     "sonde de l'antivirus sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "antivirus").pop("alerts"),
 }
@@ -403,6 +419,14 @@ verifier(not directs, "guide et README : versions modifiées par PR (versions.sh
 non_doc = sorted(v for v in vars_compose - internes if v not in doc)
 verifier(not non_doc, "chaque variable du compose est expliquée dans docs/09-deploiement.md" + (f" (absentes : {non_doc})" if non_doc else ""))
 exemple_txt = open(os.path.join(DOK, "env.exemple"), encoding="utf-8").read()
+verifier("HOST" not in env_api and "WISAL_COMMIT" not in env_api, "api : ni HOST (écoute limitée au conteneur, Traefik ne la joindrait plus) ni WISAL_COMMIT (construction seulement)")
+p11 = doc.partition("### 11.4")[2].partition("\n## 12")[0]
+pa = p11.partition("#### Parcours A")[2].partition("#### Parcours B")[0]
+pb = p11.partition("#### Parcours B")[2].partition("#### ")[0]
+verifier("create-super-admin" in pa and "seed-legal" in pa and "Partenaires" in pa and "wisal-sauvegarde" in pa and "bash ~/preparer-api.sh" not in pa and "structures-reprise.js" not in pa,
+         "guide § 11.4, parcours A : base vide, sans outil qui demande une API existante")
+verifier(all(m in pb for m in ("bash ~/preparer-api.sh", "bash ~/preparer-api.sh --recette", "--migrations-verifiees", "structures-reprise.js --appliquer", "wisal-sauvegarde"))
+         and pb.index("wisal-sauvegarde") < pb.index("bash ~/preparer-api.sh"), "guide § 11.4, parcours B : sauvegarde avant la préparation, commandes de la recette écrites")
 # Une variable facultative (défaut « :- » dans le compose) laissée à une valeur d'exemple activerait une destination, une
 # adresse ou une image inexistante dès le premier Deploy (A12-8) ; seules les obligatoires portent une valeur FACTICE.
 obligatoires = set(re.findall(r"\$\{([A-Z0-9_]+):\?", brut))
@@ -608,6 +632,7 @@ for n in ("api", "worker"):
     verifier(b.get("context") == "https://github.com/bicher20/wisal-backend.git#production",
              f"{n} : construit depuis le dépôt wisal-backend, branche d'environnement « production » (obtenu {b.get('context')})")
     verifier(b.get("dockerfile") == "Dockerfile", f"{n} : Dockerfile du dépôt de l'API (l'image se construit depuis le dépôt de l'appli)")
+    verifier(str((b.get("args") or {}).get("BUILDKIT_CONTEXT_KEEP_GIT_DIR")) == "1", f"{n} : commit construit lisible par le Dockerfile (/app/VERSION)")
     verifier([x.get("source") for x in b.get("secrets", [])] == ["GIT_AUTH_TOKEN"], f"{n} : jeton de lecture passé en secret de construction (GIT_AUTH_TOKEN)")
     verifier(not any("GITHUB" in k or "GIT_AUTH" in k for k in svc[n].get("environment", {})), f"{n} : jeton GitHub absent de l'environnement d'exécution")
 verifier((c.get("secrets") or {}).get("GIT_AUTH_TOKEN", {}).get("environment") == "WISAL_GITHUB_TOKEN", "secret GIT_AUTH_TOKEN lu dans WISAL_GITHUB_TOKEN (onglet Environment)")

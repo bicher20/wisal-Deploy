@@ -13,7 +13,7 @@
 #   bash scripts/versions.sh proposer  [--recette] [backend=REF] [front=REF] [admin=REF]
 #                                       écrit le fichier : les 3 applications sur main, ou seulement celles qui sont nommées
 #                                       (étiquette, branche ou SHA acceptés ; les autres ne changent pas)
-#   bash scripts/versions.sh proposer  --depuis-recette                  production = exactement ce qui a été testé en recette
+#   bash scripts/versions.sh proposer  --depuis-recette                  production = exactement ce qui est publié en recette
 #   bash scripts/versions.sh pr        [--recette]                      envoie le fichier modifié dans une branche et ouvre la PR
 #                                       (vos autres fichiers et votre branche ne sont pas touchés)
 #   bash scripts/versions.sh publier   [--recette] [--sans-controle-ci]   place les branches sur les commits du fichier
@@ -126,15 +126,26 @@ cmd_etat() {
   [[ $ok == 1 ]] && echo "VERSIONS_A_JOUR" || return 1
 }
 
+# Version d'une application en recette, telle que notée dans main sur GitHub
+version_recette() { git -C "$RACINE" show origin/main:versions-recette.env 2>/dev/null | sed -n "s/^$(variable "$1")=//p" | tr -d '\r' | head -n 1; }
+
 cmd_proposer() {
   verifier_gh; verifier_fichier; actualiser_main; exiger_a_jour
   local a ref sha ancien change=0
   # bash 3.2 (macOS) : pas de tableau associatif, une variable ref_<appli> par application
   # shellcheck disable=SC2034  # lues par indirection (${!nom})
-  local ref_backend=main ref_front=main ref_admin=main nom
+  local ref_backend=main ref_front=main ref_admin=main nom non_essayees=""
   if [[ $DEPUIS_RECETTE == 1 ]]; then
     [[ $ENV_NOM == production ]] || { erreur "--depuis-recette s'utilise pour la production"; exit 2; }
-    for a in "${APPLIS[@]}"; do printf -v "ref_$a" '%s' "$(sed -n "s/^$(variable "$a")=//p" "$RACINE/versions-recette.env")"; done
+    # Référence : versions-recette.env de main, et la branche « recette » que Dokploy a construite ; jamais le fichier de ce
+    # poste, qui peut contenir un essai non publié
+    for a in "${APPLIS[@]}"; do
+      sha="$(version_recette "$a")"; sha_valide "$sha" || { erreur "versions-recette.env de main : $(variable "$a") illisible"; exit 1; }
+      if [[ "$(api "repos/$PROPRIETAIRE/$(depot "$a")/git/ref/heads/recette" --jq .object.sha || true)" != "$sha" ]]; then
+        erreur "$(depot "$a") : la recette de main (${sha:0:12}) n'est pas celle qui est publiée : bash scripts/versions.sh publier --recette, Deploy et essai en recette, puis recommencer"; exit 1
+      fi
+      printf -v "ref_$a" '%s' "$sha"
+    done
   fi
   # Une application nommée : les autres gardent leur version (une correction du site n'embarque pas une API non essayée)
   if [[ ${#ARGS[@]} -gt 0 && $DEPUIS_RECETTE == 0 ]]; then for a in "${APPLIS[@]}"; do printf -v "ref_$a" '%s' ""; done; fi
@@ -155,6 +166,10 @@ cmd_proposer() {
       echo "    changements : https://github.com/$PROPRIETAIRE/$(depot "$a")/compare/$ancien...$sha"
     fi
   done
+  if [[ $ENV_NOM == production ]]; then
+    for a in "${APPLIS[@]}"; do [[ "$(lire "$a")" == "$(version_recette "$a")" ]] || non_essayees="$non_essayees $(depot "$a")"; done
+    [[ -z "$non_essayees" ]] || echo "⚠ Versions pas essayées en recette :$non_essayees. Pour envoyer en production exactement ce qui a été essayé : proposer --depuis-recette"
+  fi
   if [[ $change == 1 ]]; then
     echo
     echo "Fichier $FICHIER_NOM mis à jour. Étapes suivantes :"

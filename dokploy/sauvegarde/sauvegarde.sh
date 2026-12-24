@@ -12,6 +12,8 @@
 #    (7 / 4 / 6 par défaut), puis récupération de la place (prune) ;
 #  5. le jour BACKUP_CHECK_WEEKDAY (7 = dimanche) ou avec --verifier : restic check + relecture d'une part des données
 #    (BACKUP_CHECK_SUBSET, 5 % par défaut) + restauration test d'un échantillon de fichiers comparés à l'original ;
+#  (avant tout, et quoi qu'il arrive ensuite : occupation du disque du serveur et du stockage externe, un e-mail par jour au
+#   plus à partir de 80 % ; jamais un motif d'arrêt)
 #  6. fichier témoin .derniere-reussite (lu par l'automatisation « Contrôle des sauvegardes » et le healthcheck),
 #    journal /sauvegardes/journal.log, alerte e-mail en cas d'échec ; puis appel de l'adresse de contrôle externe
 #    BACKUP_PING_URL (facultative ici, exigée par wisal-doctor en production) : c'est ce service qui prévient si l'appel
@@ -20,7 +22,8 @@
 # Destinations (dépôts restic, chiffrés AES-256 + authentifiés, mot de passe BACKUP_RESTIC_PASSWORD) :
 #  - netcup Storage Space (NFS monté sur /externe, fichier témoin .wisal-externe) → /externe/wisal-restic ;
 #  - S3 compatible si BACKUP_S3_BUCKET est renseigné → s3:<endpoint>/<bucket>/<préfixe>-restic ;
-#  - aucune destination externe : dépôt de secours sur le serveur (/sauvegardes/depot-local), code 3 et alerte.
+#  - aucune destination externe : dépôt de secours sur le serveur (/sauvegardes/depot-local), code 3 et alerte ; refusé, code 1,
+#    si le disque du serveur est à 90 % ou plus : le remplir arrêterait PostgreSQL et le site.
 # Codes de sortie : 0 réussite complète ; 1 échec ; 3 sauvegarde locale seulement (AUCUNE destination externe).
 # Lancement manuel (Dokploy → service « sauvegarde » → Terminal) : wisal-sauvegarde [--verifier]
 set -Eeuo pipefail
@@ -49,25 +52,67 @@ FORCER_CONTROLE=0
 [ "${1:-}" = "--verifier" ] && FORCER_CONTROLE=1
 
 mkdir -p "$RACINE"
-log() { printf '%s sauvegarde %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$JOURNAL"; }
+log() { printf '%s sauvegarde %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$JOURNAL" || true; }  # journal non écrit (disque plein) : pas un motif d'arrêt
 
 # Valeur entre guillemets pour « curl --config - » : clé et adresse passent par l'entrée standard, jamais par les arguments,
 # que la liste des processus du conteneur montre
 pour_curl() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
 
 alerte() {
-  # Alerte e-mail facultative (Resend), sans jamais inclure de secret ni de donnée
-  [ -n "${BACKUP_ALERT_EMAIL:-}" ] && [ -n "${RESEND_API_KEY:-}" ] || return 0
+  courriel "Sauvegarde $STAMP : $1" "La sauvegarde $STAMP du serveur Wisal a rencontré un problème : $1." "$1" || true
+}
+
+# E-mail facultatif (Resend), sans jamais inclure de secret ni de donnée : $1 objet, $2 texte, $3 motif au journal. 0 si accepté.
+courriel() {
+  [ -n "${BACKUP_ALERT_EMAIL:-}" ] && [ -n "${RESEND_API_KEY:-}" ] || return 1
   local corps code
-  corps=$(printf '{"from":"%s","to":["%s"],"subject":"[Wisal] Sauvegarde %s : %s","text":"La sauvegarde %s du serveur Wisal a rencontré un problème : %s.\\nConsulter /sauvegardes/journal.log ou les journaux du service « sauvegarde » dans Dokploy."}' \
-    "${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}" "$BACKUP_ALERT_EMAIL" "$STAMP" "$1" "$STAMP" "$1")
+  corps=$(printf '{"from":"%s","to":["%s"],"subject":"[Wisal] %s","text":"%s\\nConsulter /sauvegardes/journal.log ou les journaux du service « sauvegarde » dans Dokploy."}' \
+    "${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}" "$BACKUP_ALERT_EMAIL" "$1" "$2")
   # Le code HTTP est contrôlé : un refus (clé invalide, quota atteint) n'est pas une erreur pour curl
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$(pour_curl "$RESEND_API_KEY")" \
     | curl -sS -m 20 -o /dev/null -w '%{http_code}' --config - -X POST "$URL_ALERTE" -H 'Content-Type: application/json' -d "$corps" 2>/dev/null) || true
   case "$code" in
-    2??) log "alerte e-mail envoyée ($1)" ;;
-    *) log "alerte e-mail non envoyée (réponse HTTP ${code:-000} de Resend) : $1" ;;
+    2??) log "alerte e-mail envoyée ($3)" ;;
+    *) log "alerte e-mail non envoyée (réponse HTTP ${code:-000} de Resend) : $3"; return 1 ;;
   esac
+}
+
+# Stockage externe monté ? « oui », « non » ou « bloque » : un partage NFS qui ne répond plus fait attendre sans fin tout accès.
+# Lu une seule fois ; bloqué, il compte ensuite comme absent (dépôt local, code 3 et alerte).
+etat_externe() {
+  local code=0
+  timeout -k 5 20 test -f "$EXTERNE/.wisal-externe" 2>/dev/null || code=$?
+  case "$code" in 0) echo oui ;; 1) echo non ;; *) echo bloque ;; esac
+}
+
+# Occupation d'un disque en %, rien si illisible. Délai : un partage NFS qui ne répond plus bloquerait df sans fin
+occupation() { timeout -k 5 20 df -P "$1" 2>/dev/null | awk 'NR == 2 { v = $(NF - 1); sub(/%/, "", v); if (v ~ /^[0-9]+$/) print v }'; }
+
+# Disques : avertissement à 80 %, alerte à 90 %, un seul e-mail par jour pour les deux. /sauvegardes est un volume Docker :
+# df y donne l'occupation du disque du serveur qui porte Docker. /externe n'est mesuré que si le partage est monté.
+disques() {
+  local nom dossier pct pire=0 detail="" suite="" aujourdhui marque="$RACINE/.alerte-disque" objet
+  for nom in "disque du serveur" "stockage externe"; do
+    dossier="$RACINE"
+    if [ "$nom" = "stockage externe" ]; then dossier="$EXTERNE"
+      if [ "$EXTERNE_ETAT" = bloque ]; then log "$nom : ne répond pas (partage NFS bloqué ?)"; continue; fi
+      [ "$EXTERNE_ETAT" = oui ] || continue
+    fi
+    pct=$(occupation "$dossier") || true
+    if [ -z "$pct" ]; then log "$nom : occupation illisible"; continue; fi
+    log "$nom : $pct % occupés"
+    if [ "$pct" -ge 80 ]; then
+      detail="$detail${detail:+, }$nom $pct %"
+      if [ "$nom" = "stockage externe" ]; then suite="$suite Stockage externe plein : les prochaines sauvegardes échoueront."
+      else suite="$suite Disque du serveur plein : PostgreSQL et le site s'arrêteront."; fi
+    fi
+    if [ "$pct" -gt "$pire" ]; then pire="$pct"; fi
+  done
+  [ "$pire" -ge 80 ] || return 0
+  objet="Disque presque plein : $detail"; [ "$pire" -lt 90 ] || objet="Disque plein : $detail"
+  aujourdhui=$(date -u +%F)
+  [ "$(cat "$marque" 2>/dev/null)" != "$aujourdhui" ] || return 0
+  if courriel "$objet" "$objet.$suite Marche à suivre : docs/09-deploiement.md, paragraphe 14.4." "$objet"; then echo "$aujourdhui" > "$marque"; fi
 }
 
 # Contrôle externe : appelé seulement après une réussite complète. L'adresse contient un identifiant : jamais journalisée.
@@ -89,6 +134,10 @@ echec() {
 trap 'echec $LINENO' ERR
 
 entier() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le "$3" ] || { log "$1 invalide : « $2 » (entier de 0 à $3)"; alerte "réglage invalide"; exit 1; }; }
+
+# --- Disques, d'abord : même si la sauvegarde est refusée ou échoue ensuite, et sans jamais l'empêcher
+EXTERNE_ETAT=$(etat_externe) || EXTERNE_ETAT=non
+disques 2>/dev/null || true
 
 # --- Contrôles préalables (rien n'est écrit tant qu'un réglage est faux)
 if [ -z "${BACKUP_RESTIC_PASSWORD:-}" ]; then
@@ -117,7 +166,8 @@ rmdir "$RACINE/.verrou" 2>/dev/null || true
 # --- Destinations
 DEPOTS=()
 EXTERNES=0
-if [ -f "$EXTERNE/.wisal-externe" ]; then DEPOTS+=("$EXTERNE/wisal-restic"); EXTERNES=$((EXTERNES + 1)); fi
+if [ "$EXTERNE_ETAT" = bloque ]; then log "stockage externe : ne répond pas, sauvegarde sans lui"; alerte "le stockage externe ne répond pas"; fi
+if [ "$EXTERNE_ETAT" = oui ]; then DEPOTS+=("$EXTERNE/wisal-restic"); EXTERNES=$((EXTERNES + 1)); fi
 if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
   if [ -z "${BACKUP_S3_ENDPOINT:-}" ] || [ -z "${BACKUP_S3_ACCESS_KEY:-}" ] || [ -z "${BACKUP_S3_SECRET_KEY:-}" ]; then
     log "BACKUP_S3_BUCKET renseigné sans BACKUP_S3_ENDPOINT, BACKUP_S3_ACCESS_KEY et BACKUP_S3_SECRET_KEY"; alerte "destination S3 mal réglée"; exit 1
@@ -125,7 +175,15 @@ if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
   export AWS_ACCESS_KEY_ID="$BACKUP_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$BACKUP_S3_SECRET_KEY" AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-}"
   DEPOTS+=("s3:${BACKUP_S3_ENDPOINT%/}/$BACKUP_S3_BUCKET/$PREFIXE-restic"); EXTERNES=$((EXTERNES + 1))
 fi
-[ "$EXTERNES" -eq 0 ] && DEPOTS+=("$RACINE/depot-local")
+if [ "$EXTERNES" -eq 0 ]; then
+  PCT_SERVEUR=$(occupation "$RACINE") || PCT_SERVEUR=""
+  if [ "${PCT_SERVEUR:-0}" -ge 90 ]; then
+    log "aucun stockage externe joignable et disque du serveur à $PCT_SERVEUR % : sauvegarde locale refusée (elle pourrait arrêter PostgreSQL)"
+    alerte "aucune sauvegarde cette nuit : aucun stockage externe joignable et disque du serveur à $PCT_SERVEUR %. Rétablir le Storage Space, ou libérer le disque (docs/09-deploiement.md, paragraphe 14.4)"
+    exit 1
+  fi
+  DEPOTS+=("$RACINE/depot-local")
+fi
 
 # Ouvre le dépôt, ou le crée s'il n'existe pas encore (jamais si le mot de passe est faux : code 12 de restic)
 ouvrir_depot() {
@@ -202,7 +260,7 @@ nettoyer
 
 # --- Ancien format (archives .age complètes d'avant le 20/12/2026) : expirent selon l'ancienne règle puis disparaissent
 find "$RACINE" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_RETENTION_DAYS:-14}" -exec rm -rf {} + 2>/dev/null || true
-[ -d "$EXTERNE/wisal" ] && find "$EXTERNE/wisal" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_REMOTE_RETENTION_DAYS:-60}" -exec rm -rf {} + 2>/dev/null || true
+[ "$EXTERNE_ETAT" != bloque ] && [ -d "$EXTERNE/wisal" ] && find "$EXTERNE/wisal" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_REMOTE_RETENTION_DAYS:-60}" -exec rm -rf {} + 2>/dev/null || true
 
 # Journal : les 5 000 dernières lignes
 tail -n 5000 "$JOURNAL" > "$JOURNAL.tmp" && mv "$JOURNAL.tmp" "$JOURNAL"

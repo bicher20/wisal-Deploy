@@ -3,7 +3,7 @@
 # Test du service « supervision » (Gatus, dokploy/supervision/) avec un vrai démon Docker (CI) :
 #   - construction de l'image (versions épinglées par digest) ;
 #   - démarrage avec le durcissement du compose : lecture seule, cap_drop ALL, no-new-privileges, utilisateur 65534 ;
-#   - sonde de santé du compose (busybox wget /health), 9 sondes chargées (dont /health/ready et l'antivirus), variables ${…} remplacées ;
+#   - sonde de santé du compose (busybox wget /health), 10 sondes chargées (dont /health/ready et l'antivirus), variables ${…} remplacées ;
 #   - historique SQLite écrit sur le volume ;
 #   - alertes e-mail actives avec un destinataire, ignorées sans destinataire (contrôle négatif).
 # Les adresses sondées sont en .invalid : aucune requête ne sort, aucun e-mail n'est envoyé (seuil de 3 échecs à
@@ -20,8 +20,9 @@ ok() { printf '  ok  %s\n' "$*"; }
 ko() { printf '  KO  %s\n' "$1" >&2; [ -n "${2:-}" ] && journal; exit 1; }  # 2e argument : afficher les journaux
 journal() { for c in "$C1" "$C2"; do docker logs "$c" 2>&1 | tail -n 20 >&2 || true; done; }
 nettoyer() {
-  docker rm -f "$C1" "$C2" >/dev/null 2>&1 || true
-  docker volume rm -f "$VOL" >/dev/null 2>&1 || true
+  docker rm -f "$C1" "$C2" "wisal-supervision-test-$SUFFIXE-c" "wisal-supervision-test-$SUFFIXE-api" >/dev/null 2>&1 || true
+  docker network rm "wisal-supervision-test-$SUFFIXE" >/dev/null 2>&1 || true
+  docker volume rm -f "$VOL" "$VOL-c" >/dev/null 2>&1 || true
   docker image rm -f "$IMAGE" >/dev/null 2>&1 || true
 }
 trap nettoyer EXIT
@@ -47,19 +48,19 @@ grep -qE '^FROM twinproduction/gatus:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}
 
 # Même durcissement que le service « supervision » de dokploy/docker-compose.yml
 lancer() { # $1 conteneur, $2 destinataire des alertes (vide = aucune alerte)
-  docker run -d --name "$1" --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 65534:65534 \
+  docker run -d --name "$1" ${RESEAU:+--network "$RESEAU"} --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 65534:65534 \
     --tmpfs /tmp:size=16m,uid=65534,gid=65534 --memory 128m \
     -e SUPERVISION_URL_SITE=https://site.wisal.invalid -e SUPERVISION_URL_ADMIN=https://admin.wisal.invalid \
     -e SUPERVISION_URL_API=https://api.wisal.invalid -e SUPERVISION_URL_MEDIA=https://media.wisal.invalid \
     -e "SUPERVISION_ALERT_EMAIL=$2" -e "SUPERVISION_EMAIL_FROM=Wisal <noreply@mail.wisal.ma>" \
     -e RESEND_API_KEY=re_FACTICE_test -e GATUS_LOG_LEVEL=INFO \
-    -v "$VOL:/data" "$IMAGE" >/dev/null
+    -v "${VOLUME:-$VOL}:/data" "$IMAGE" >/dev/null
 }
 sante() { docker exec "$1" /usr/local/bin/busybox wget -q -O /dev/null http://127.0.0.1:8080/health; }
 attendre() { # $1 conteneur : santé puis au moins un résultat par sonde
   local _
   for _ in $(seq 1 90); do
-    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 9 ]; then
+    if sante "$1" 2>/dev/null && [ "$(statuts "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for e in d if e.get("results")))' 2>/dev/null)" = 10 ]; then
       return 0
     fi
     sleep 1
@@ -70,17 +71,16 @@ statuts() { docker exec "$1" /usr/local/bin/busybox wget -q -O - http://127.0.0.
 
 echo "Démarrage durci, alertes actives"
 lancer "$C1" "alertes@exemple.ma"
-attendre "$C1" && ok "en bonne santé (/health) et 9 sondes exécutées" || ko "démarrage" x
+attendre "$C1" && ok "en bonne santé (/health) et 10 sondes exécutées" || ko "démarrage" x
 J="$(statuts "$C1")"
 noms="$(python3 -c 'import json,sys; print(" ".join(sorted(e["group"] + "/" + e["name"] for e in json.load(sys.stdin))))' <<<"$J")"
-[ "$noms" = "interne/antivirus interne/api-interne interne/api-pret interne/droits interne/worker public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
+[ "$noms" = "interne/antivirus interne/api-interne interne/api-pret interne/droits interne/openfga interne/worker public/admin public/api public/media public/site" ] && ok "sondes : $noms" || ko "sondes inattendues : $noms" x
 for h in site.wisal.invalid admin.wisal.invalid api.wisal.invalid media.wisal.invalid "api:4000"; do
   grep -q "$h" <<<"$J" && ok "variable remplacée : $h sondé" || ko "adresse $h absente des résultats" x
 done
-# Sans API, les sondes « worker » et « droits » restent vertes (condition « != ») : pas de panne permanente avec une API qui
-# n'expose pas ces états, et pas d'alerte en double quand l'API entière est arrêtée (signalée par api-interne)
-python3 -c 'import json,sys; d={e["name"]: e["results"][-1]["success"] for e in json.load(sys.stdin)}; sys.exit(0 if d["worker"] and d["droits"] and not d["api-pret"] and not d["antivirus"] else 1)' <<<"$J" \
-  && ok "API absente : worker et droits verts, api-pret et antivirus rouges" || ko "état des sondes sans API" x
+# API absente ou muette : jamais de vert par défaut
+python3 -c 'import json,sys; d={e["name"]: e["results"][-1]["success"] for e in json.load(sys.stdin)}; sys.exit(1 if d["worker"] or d["droits"] or d["openfga"] or d["api-pret"] or d["antivirus"] else 0)' <<<"$J" \
+  && ok "API absente : worker, droits, openfga, api-pret et antivirus rouges" || ko "une sonde reste verte sans API" x
 grep -q '[$][{]' <<<"$J" && ko "variable \${…} non remplacée" x || ok "aucune variable \${…} restée telle quelle"
 # Journaux lus en entier avant la recherche : avec « set -o pipefail », « docker logs | grep -q » échoue au hasard
 # (grep -q s'arrête au premier résultat, docker logs reçoit SIGPIPE, le pipeline vaut 141).
@@ -92,6 +92,38 @@ docker exec "$C1" /usr/local/bin/busybox touch /essai 2>/dev/null && ko "systèm
 docker exec "$C1" /usr/local/bin/busybox test -s /data/gatus.db && ok "historique SQLite écrit sur le volume (/data/gatus.db)" || ko "base SQLite absente" x
 printf '  info  mémoire au repos : %s\n' "$(docker stats --no-stream --format '{{.MemUsage}}' "$C1")"
 docker rm -f "$C1" >/dev/null
+
+echo "Réponses de /health/ready (format de wisal-backend)"
+RES="wisal-supervision-test-$SUFFIXE"; C3="$RES-c"; API="$RES-api"
+docker network create "$RES" >/dev/null
+etats() { # $1 code HTTP, $2 corps → « api-pret worker droits openfga » (vrai ou faux) lus par un Gatus neuf
+  docker rm -f "$C3" "$API" >/dev/null 2>&1 || true
+  docker run -d --name "$API" --network "$RES" --network-alias api python:3-alpine python3 -c '
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(int(sys.argv[1])); self.end_headers(); self.wfile.write(sys.argv[2].encode())
+http.server.HTTPServer(("", 4000), H).serve_forever()' "$1" "$2" >/dev/null
+  docker volume rm -f "$VOL-c" >/dev/null 2>&1 || true; RESEAU="$RES" VOLUME="$VOL-c" lancer "$C3" ""; attendre "$C3" || return 1
+  statuts "$C3" | python3 -c 'import json,sys; d={e["name"]: str(e["results"][-1]["success"]) for e in json.load(sys.stdin)}; print(d["api-pret"], d["worker"], d["droits"], d["openfga"])'
+}
+cas() { # $1 intitulé, $2 attendu, $3 code, $4 corps
+  local vu; vu="$(etats "$3" "$4")" || true
+  [ "$vu" = "$2" ] && ok "$1 : $vu" || ko "$1 : $vu au lieu de $2" x
+}
+corps() { # $1 status, puis database redis outbox outbox_echecs worker openfga
+  printf '{"status":"%s","checks":{"database":"%s","redis":"%s","outbox":"%s","outbox_echecs":"%s","worker":"%s","openfga":"%s"}}' "$@"
+}
+cas "tout va bien (api-pret, worker, droits, openfga)" "True True True True" 200 "$(corps ok ok ok ok ok ok ok)"
+cas "PostgreSQL coupé" "False True False True" 503 "$(corps degraded ko ok ko ko ok ok)"
+cas "Redis coupé" "False False True True" 503 "$(corps degraded ok ko ok ok ko ok)"
+cas "OpenFGA coupé, aucun droit en attente" "True True True False" 200 "$(corps ok ok ok ok ok ok ko)"
+cas "OpenFGA coupé, droit en attente depuis 5 minutes" "False True True False" 503 "$(corps degraded ok ok en_retard ok ok ko)"
+cas "worker arrêté ou bloqué" "True False True True" 200 "$(corps ok ok ok ok ok ko ok)"
+cas "message d'outbox en échec définitif" "True True False True" 200 "$(corps ok ok ok ok a_traiter ok ok)"
+cas "API sans l'état openfga : rouge, jamais vert par défaut" "True True True False" 200 '{"status":"ok","checks":{"database":"ok","redis":"ok","outbox":"ok","outbox_echecs":"ok","worker":"ok"}}'
+docker rm -f "$C3" "$API" >/dev/null
 
 echo "Contrôle négatif : sans destinataire, aucune alerte"
 lancer "$C2" ""

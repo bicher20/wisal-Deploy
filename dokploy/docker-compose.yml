@@ -259,6 +259,12 @@ services:
     build: &construction-api
       context: https://github.com/bicher20/wisal-backend.git#${WISAL_BRANCHE_APPLIS:-production}
       dockerfile: Dockerfile
+      args:
+        # BuildKit garde les références Git du dépôt lu : le Dockerfile en tire le commit construit (/app/VERSION), que
+        # wisal-doctor compare à versions.env. BuildKit n'applique PAS .dockerignore à un dépôt lu à distance :
+        # tout .git (ce seul commit) entre dans l'étape de construction et reste dans le cache du serveur. L'image finale ne
+        # reçoit que /app/VERSION, grâce à la construction en deux étapes. Ne jamais publier ce cache.
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1"
       secrets: [GIT_AUTH_TOKEN]
     image: wisal-backend:dokploy${WISAL_SUFFIXE:-}
     restart: unless-stopped

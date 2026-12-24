@@ -235,7 +235,17 @@ livrer --recette; verifier $? "pr --recette : PR de versions-recette.env fusionn
 V publier --recette >"$TMP/rec" 2>&1; code=$?
 [[ $code == 0 && $(branche backend recette) == "$X" && $(branche backend production) == "$A1" ]] && grep -q 'Compose « wisal-recette »' "$TMP/rec" && grep -q 'wisal-front-test' "$TMP/rec" && [[ "$(grep -oE 'wisal-(recette|admin-test|front-test) » → Deploy' "$TMP/rec" | cut -d' ' -f1 | tr '\n' ' ')" == "wisal-recette wisal-admin-test wisal-front-test " ]]
 verifier $? "publier --recette : branche « recette », commit hors main permis, production intacte ; Deploy dans l'ordre API, admin, site"
-V proposer --depuis-recette >/dev/null 2>&1 && grep -qx "WISAL_BACKEND_VERSION=$X" "$D/versions.env"; verifier $? "proposer --depuis-recette : la production reprend exactement la recette"
+# La recette de référence est celle qui est publiée, pas un essai de fichier resté sur ce poste ni une PR non publiée
+cp "$D/versions.env" "$TMP/avant"; cp "$D/versions-recette.env" "$TMP/recette"
+V proposer --recette front=v1.2.0 >/dev/null 2>&1; V proposer --depuis-recette >"$TMP/dr" 2>&1
+grep -qx "WISAL_FRONT_VERSION=$B1" "$D/versions.env" && grep -qx "WISAL_BACKEND_VERSION=$X" "$D/versions.env"; verifier $? "proposer --depuis-recette : un fichier de recette modifié sur ce poste, jamais publié, est ignoré (G1)"
+cp "$TMP/recette" "$D/versions-recette.env"; cp "$TMP/avant" "$D/versions.env"
+echo "$B2" >"$E/refs/wisal-front_recette"; V proposer --depuis-recette >"$TMP/dr" 2>&1; code=$?
+[[ $code == 1 ]] && cmp -s "$TMP/avant" "$D/versions.env" && grep -q 'publier --recette' "$TMP/dr"; verifier $? "proposer --depuis-recette : recette de main pas encore publiée → refus, fichier intact"
+echo "$B1" >"$E/refs/wisal-front_recette"
+V proposer >"$TMP/dr" 2>&1; grep -q 'pas essayées en recette' "$TMP/dr" && grep -q -- '--depuis-recette' "$TMP/dr"; verifier $? "proposer pour la production sans --depuis-recette : averti que ces versions n'ont pas été essayées"
+cp "$TMP/avant" "$D/versions.env"
+V proposer --depuis-recette >"$TMP/dr" 2>&1 && grep -qx "WISAL_BACKEND_VERSION=$X" "$D/versions.env" && ! grep -q 'pas essayées' "$TMP/dr"; verifier $? "proposer --depuis-recette : la production reprend exactement la recette"
 livrer
 V publier >"$TMP/pub8" 2>&1; code=$?
 [[ $code == 1 ]] && grep -q "wisal-backend : ${X:0:12} n'est pas un commit de main" "$TMP/pub8"; verifier $? "promotion d'un commit non fusionné refusée en production"
@@ -266,11 +276,12 @@ case "$1 $2" in
   "tag "*) i="$(id_de "$2")"; echo "$3 ${i:-$2}" >>"$F/images" ;;
   "run --rm")
     [[ -f "$F/panne" && "$*" =~ $(cat "$F/panne") ]] && { echo "docker: Error response from daemon" >&2; exit 125; }
-    i="$(id_de "$7")"; cd "$F/m_${i:-$7}" && shift 5 && case "$1" in ls) ls ;; sh) sha256sum -- *.sql ;; *) cat "${3#drizzle/}" ;; esac ;;
+    i="$(id_de "$7")"; cd "$F/m_${i:-$7}" && shift 5 && case "$1" in ls) ls ;; sh) if [[ "$*" == *controle-durcissement* ]]; then if [[ -f "$F/presence" ]]; then cat "$F/presence"; elif [[ -f "$F/controle" ]]; then echo oui; else echo non; fi; else sha256sum -- *.sql; fi ;; *) cat "${3#drizzle/}" ;; esac ;;
   "compose -p")
     case " $* " in
       *" build api "*) [[ -f "$F/construction_ko" ]] && exit 1; echo "wisal-backend:dokploy $(cat "$F/construite")" >>"$F/images" ;;
-      *" run --rm --no-deps -T api node dist/src/db/migrate.js "*) [[ ! -f "$F/migration_ko" ]] ;;
+      *" node dist/scripts/controle-durcissement.js "*) cat "$F/controle"; [[ -f "$F/controle_code0" ]] || grep -q '"total": 0,' "$F/controle" ;;
+      *" run --rm --no-deps -T api node dist/src/db/migrate.js "*) [[ ! -f "$F/apres" ]] || cat "$F/apres" >"$F/sante"; [[ ! -f "$F/migration_ko" ]] ;;
     esac ;;
 esac
 DK
@@ -336,6 +347,25 @@ essai_sql 'ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT NULL::text;' "ob
 essai_sql 'ALTER TABLE users ADD COLUMN b text DEFAULT (NULL) NOT NULL;' "obligatoire, défaut (NULL)"
 essai_sql 'ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT CAST(NULL AS text);' "obligatoire, défaut CAST(NULL AS text)"
 essai_sql 'ALTER TABLE users ADD COLUMN b type_maison;' "type maison, qui peut interdire le vide"
+essai_sql "ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT nullif('','');" "obligatoire, défaut nullif qui donne une valeur vide"
+essai_sql 'ALTER TABLE users ADD COLUMN b text DEFAULT f() NOT NULL;' "obligatoire, défaut donné par une fonction"
+essai_sql 'ALTER TABLE users ADD COLUMN b type_maison DEFAULT NULL;' "type maison avec DEFAULT NULL"
+accepte_sql "ALTER TABLE users ADD COLUMN a boolean DEFAULT false NOT NULL, ADD COLUMN b jsonb NOT NULL DEFAULT '{}'::jsonb, ADD COLUMN c timestamp with time zone DEFAULT now() NOT NULL, ADD COLUMN d uuid DEFAULT gen_random_uuid() NOT NULL, ADD COLUMN f text[] DEFAULT '{}'::text[] NOT NULL, ADD COLUMN g integer NOT NULL DEFAULT -1, ADD COLUMN h text DEFAULT NULL;" "valeurs par défaut simples"
+essai_sql 'ALTER TABLE users ADD COLUMN a uuid DEFAULT gen_random_uuid() REFERENCES users(id);' "clé étrangère avec un défaut tiré au hasard"
+essai_sql 'ALTER TABLE users ADD COLUMN a uuid DEFAULT gen_random_uuid() NOT NULL REFERENCES users(id);' "… obligatoire"
+essai_sql 'ALTER TABLE "users" ADD COLUMN "a" uuid DEFAULT gen_random_uuid();--> statement-breakpoint\nALTER TABLE "users" ADD CONSTRAINT "f" FOREIGN KEY ("a") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;' "clé étrangère avec un défaut tiré au hasard, en deux instructions (forme de Drizzle)"
+essai_sql "ALTER TABLE users ADD COLUMN a uuid DEFAULT '00000000-0000-0000-0000-000000000000' NOT NULL, ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES users(id);" "… obligatoire, dans la même instruction"
+accepte_sql 'ALTER TABLE "users" ADD COLUMN "a" uuid DEFAULT NULL;\nALTER TABLE "users" ADD CONSTRAINT "f" FOREIGN KEY ("a") REFERENCES "b"("id");' "clé étrangère facultative au défaut vide, en deux instructions"
+essai_sql 'CREATE INDEX i ON t ((note::int));' "index sur une conversion"
+essai_sql 'CREATE INDEX i ON t (f(note));' "index sur une fonction"
+essai_sql 'CREATE INDEX i ON t (a) WHERE note::int > 0;' "index partiel avec une conversion"
+essai_sql 'ALTER TABLE users ADD COLUMN a text COLLATE "C"CHECK (a <> 1);' "CHECK collé à un guillemet"
+essai_sql 'ALTER TABLE users ADD COLUMN a int[]UNIQUE;' "UNIQUE collé à un crochet"
+essai_sql 'ALTER TABLE users ADD COLUMN a int DEFAULT (nullif(1,1))NOT NULL;' "NOT NULL collé à une parenthèse"
+essai_sql '-- note\rDROP TABLE users;' "DROP caché par un retour chariot seul après un commentaire"
+essai_sql 'CREATE TABLE "public.users"(a int);\nALTER TABLE users ADD CONSTRAINT c CHECK (a > 0);' "table nommée « public.users », confondue avec users"
+essai_sql 'CREATE TABLE "a b"(a int);\nCREATE UNIQUE INDEX i ON "a_b"(a);' "noms rapprochés à tort"
+accepte_sql "ALTER TABLE users ADD COLUMN a uuid REFERENCES users(id) ON DELETE SET NULL;\nCREATE INDEX i ON users USING gin (\"b\" gin_trgm_ops);\nCREATE INDEX j ON v USING btree ((\"snapshot\"->>'slug'));\nCREATE INDEX k ON users (a DESC NULLS LAST, b) WHERE a IS NOT NULL AND b = 'x';\nCREATE TABLE neuve(note text);\nCREATE INDEX l ON neuve ((note::int));" "clé étrangère facultative, index simples, sur un champ JSON, et libre sur une table neuve"
 essai_sql 'CREATE TABLE t (a) AS SELECT f();' "CREATE TABLE … AS"
 # shellcheck disable=SC2016  # texte SQL
 essai_sql 'CREATE INDEX i$b$ ON t(x); DROP TABLE users; CREATE INDEX j$b$ ON t(x);' "« $ » dans un nom, qui cacherait un DROP"
@@ -360,6 +390,23 @@ prep1 nouvelle && grep -q API_INCHANGEE "$TMP/prep" && [[ "$(image wisal-backend
 prep1 risquee; [[ $? == 1 && "$(image wisal-backend:precedente)" == bonne && "$(image wisal-backend:dokploy)" == nouvelle ]]; verifier $? "préparation refusée : l'image gardée n'est pas remplacée"
 rm -f "$P/tourne"
 prep ancienne && grep -q API_INCHANGEE "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "préparer : version déjà en service, rien à faire"
+# T1 : l'API va bien au départ ; un ralentissement pendant la migration ne doit pas priver du retour
+echo unhealthy >"$P/apres"; prep nouvelle; [[ $? == 0 && "$(image wisal-backend:precedente)" == ancienne ]] && grep -q "ne va plus bien" "$TMP/prep"
+verifier $? "API saine au départ, malade après la migration : son image est gardée, et c'est dit (T1)"; rm -f "$P/apres" "$P/sante"
+# Contrôle des lignes que de nouvelles contraintes refuseraient (migration 0061) : lancé avec la nouvelle image
+echo '{ "total": 3, "regles": [] }' >"$P/controle"; prep risquee --migrations-verifiees; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q '"total": 3' "$TMP/prep" && grep -q 'corriger' "$TMP/prep" && ! grep -q migrate.js "$P/journal"
+verifier $? "lignes que la base refuserait : arrêt avant la migration, même avec --migrations-verifiees"
+echo '{ "total": 0, "regles": [] }' >"$P/controle"; prep risquee; [[ $? == 1 ]] && grep -q '"total": 0' "$TMP/prep" && grep -q -- '--migrations-verifiees' "$TMP/prep"; verifier $? "aucune ligne fautive : le total est affiché, l'arrêt demande l'option"
+prep risquee --migrations-verifiees && grep -q migrate.js "$P/journal"; verifier $? "… et l'option laisse passer"
+# Le code 0 ne suffit pas : la réponse doit dire « total 0 » (G6)
+touch "$P/controle_code0"
+echo '{ "total": 3, "regles": [] }' >"$P/controle"; prep nouvelle; arrete "corriger" "contrôle : total 3 avec un code 0 → arrêt"
+: >"$P/controle"; prep nouvelle; arrete "réponse du contrôle" "contrôle : réponse vide avec un code 0 → arrêt"
+echo 'Error: connect ECONNREFUSED' >"$P/controle"; prep nouvelle --migrations-verifiees; arrete "réponse du contrôle" "contrôle : réponse sans total → arrêt, même avec --migrations-verifiees"
+printf '{\n  "total": 0,\n  "regles": [\n    { "nom": "a", "fautives": 0 }\n  ]\n}\n' >"$P/controle"; prep nouvelle && grep -q migrate.js "$P/journal"; verifier $? "contrôle : vraie forme de la réponse, total 0 → continue"
+rm -f "$P/controle" "$P/controle_code0"
+: >"$P/presence"; prep nouvelle; arrete "contenu de la nouvelle image" "contrôle : présence du script illisible → arrêt"; rm -f "$P/presence"
+prep nouvelle && grep -q "contrôle des données absent de cette image" "$TMP/prep"; verifier $? "contrôle : image qui ne l'a pas → dit clairement, la préparation continue"
 # E1 : B (en panne) tourne, A est gardée ; préparer le correctif C ne doit pas remplacer A par B
 echo en_panne >"$P/tourne"; echo unhealthy >"$P/sante"; mkdir -p "$P/m_en_panne"; cp "$P/m_ancienne/"* "$P/m_en_panne/"
 prep2() { echo "$1" >"$P/construite"; printf 'wisal-backend:precedente bonne\nwisal-backend:dokploy en_panne\n' >"$P/images"; : >"$P/journal"; FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" "${@:2}" >"$TMP/prep" 2>&1; }

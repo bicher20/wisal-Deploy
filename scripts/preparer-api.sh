@@ -55,6 +55,8 @@ fi
 
 ancienne="$(docker inspect -f '{{.Image}}' "$API")"
 sante() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$API"; }
+# État lu maintenant, avant la construction et la migration, qui peuvent ralentir l'API en service sans la mettre en cause
+depart="$(sante)"
 annuler() { docker tag "$ancienne" "$IMAGE"; erreur "$1. Rien n'a changé pour l'API en service ; ne pas cliquer sur Deploy."; }
 echo "Construction de la nouvelle API (5 à 10 minutes)…"
 compose build api || annuler "construction en échec"
@@ -63,8 +65,9 @@ if [[ "$(docker image inspect -f '{{.Id}}' "$IMAGE")" == "$ancienne" ]]; then
 fi
 
 # Migrations : comparées entre l'image en service et la nouvelle, sans réseau. Une lecture en échec ou vide arrête tout :
-# elle ne doit jamais passer pour « rien de nouveau » ou « aucun risque ».
-lire_image() { docker run --rm --network none --entrypoint "$2" "$1" "${@:3}" | tr -d '\r'; }
+# elle ne doit jamais passer pour « rien de nouveau » ou « aucun risque ». Un retour chariot seul finit une ligne, comme pour
+# PostgreSQL : l'effacer collerait l'instruction suivante au commentaire qui précède.
+lire_image() { docker run --rm --network none --entrypoint "$2" "$1" "${@:3}" | tr '\r' '\n'; }
 # Une ligne « nom empreinte » par migration
 liste() {
   local lignes; lignes="$(lire_image "$1" sh -c 'cd drizzle && sha256sum -- *.sql')" || return 1
@@ -80,31 +83,39 @@ fi
 
 # Instructions d'une migration qui ne sont PAS de simples ajouts sans effet sur l'ancienne API ; rien si tout est sûr.
 # Liste courte de ce qui est accepté, tout le reste est montré : CREATE TABLE, CREATE TYPE … AS ENUM, index non unique,
-# ADD COLUMN facultative ou avec valeur par défaut, ADD VALUE, COMMENT ON ; et, sur une table créée par la même migration ou
-# une colonne ajoutée par elle, contrainte, index unique et clé étrangère. Commentaires et textes sont écartés avant lecture.
+# de colonnes ou de champs JSON, ADD COLUMN facultative ou avec valeur par défaut, ADD VALUE, COMMENT ON ; sur une table
+# créée par la même migration, toute contrainte et tout index ; sur une colonne ajoutée par elle, la clé étrangère seulement.
+# Commentaires et textes sont écartés avant lecture.
 # shellcheck disable=SC2016  # programme awk
 ANALYSE='
 function cle(x) { gsub(/"/, "", x); sub(/^public\./, "", x); return x }
 function masque(x) { gsub(/"[^"]*"/, "\"\"", x); return x }
 function mot(x) { match(x, /^[^ (]+/); return substr(x, 1, RLENGTH) }
 function sauter(x) { x = substr(x, RLENGTH + 1); sub(/^ /, "", x); return x }
-function action_sure(t, a,   m, c, k, i, l, x) {
+function action_sure(t, a,   m, c, k, i, l, x, d) {
   m = masque(a)
   if ((t in neuve) && m ~ /^add /) return 1
   if (m ~ /^add column /) {
     k = (m ~ /^add column if not exists /); sub(/^add column (if not exists )?/, "", a); c = cle(mot(a))
     m = masque(a) " "
-    if (m ~ /[ )](unique|check|primary|generated|exclude)[ (]/) return 0
-    # Valeur obligatoire : il faut un défaut, sans « null » nulle part dedans (null::text, (null), cast(null as …))
-    if (m ~ / not null /) {
+    if (m ~ /[^a-z0-9_](unique|check|primary|generated|exclude)[^a-z0-9_]/) return 0
+    # Un défaut non vide sur une clé étrangère : chaque ajout de l ancienne API viserait une ligne qui n existe pas.
+    # Drizzle écrit la clé étrangère à part : une colonne qui a un tel défaut n est donc pas notée comme ajoutée
+    d = (m ~ / default / && m !~ / default null /)
+    if (d && m ~ /[^a-z0-9_]references[^a-z0-9_]/) return 0
+    # Valeur obligatoire : il faut un défaut simple (texte, nombre, booléen, date du jour, identifiant). Une expression
+    # peut donner une valeur vide : null::text, nullif, fonction
+    if (m ~ /[^a-z0-9_]not null[^a-z0-9_]/) {
+      if (m !~ / not null /) return 0
       gsub(/ not null /, " ", m)
-      if (m !~ / default / || m ~ / default (.*[^a-z0-9_])?null[^a-z0-9_]/) return 0
-    } else if (m !~ / default /) {
-      # Type maison sans défaut : un « domain » peut interdire le vide. Types courants et énumérations de cette migration
+      gsub(APOS APOS, "~", m)
+      if (m !~ / default +(~|-?[0-9]+(\.[0-9]+)?|true|false|now\(\)|gen_random_uuid\(\)|current_timestamp|current_date) *(::[^ ]+ *)*$/) return 0
+    } else if (m !~ / default / || m ~ / default (.*[^a-z0-9_])?null[^a-z0-9_]/) {
+      # Type maison sans défaut, ou vide : un « domain » peut interdire le vide. Types courants et énumérations de cette migration
       mot(a); x = sauter(a); match(x, /^[^ (\[]+/); x = cle(substr(x, 1, RLENGTH))
       if (!(x in enumeration) && x !~ TYPES) return 0
     }
-    if (!k) ajoutee[t, c] = 1
+    if (!k && !d) ajoutee[t, c] = 1
     return 1
   }
   if (m ~ /^add constraint [^ ]+ foreign key ?\(/) {
@@ -113,6 +124,21 @@ function action_sure(t, a,   m, c, k, i, l, x) {
     return k > 0
   }
   return 0
+}
+# Index : colonnes simples (avec tri ou classe d opérateur) ou champ JSON lu en texte, et condition sans fonction ni conversion.
+# Une expression comme note::int ferait refuser les écritures de l ancienne API. Libre sur une table neuve.
+function index_sur(x,   m, p, i, c, k, l) {
+  sub(/^create index (concurrently )?(if not exists )?/, "", x)
+  if (x !~ /^on /) { mot(x); x = sauter(x) }
+  if (x !~ /^on /) return 0
+  sub(/^on (only )?/, "", x); if (cle(mot(x)) in neuve) return 1
+  mot(x); m = masque(sauter(x)); gsub(APOS APOS, "~", m); sub(/^using [a-z]+ ?/, "", m)
+  if (substr(m, 1, 1) != "(") return 0
+  p = 0; for (i = 1; i <= length(m); i++) { c = substr(m, i, 1); if (c == "(") p++; if (c == ")" && --p == 0) break }
+  c = substr(m, i + 1); if (c !~ /^ *$/ && c !~ /^ ?where [a-z0-9_"~<>= .]+$/) return 0
+  k = split(substr(m, 2, i - 2), l, ",")
+  for (i = 1; i <= k; i++) if (l[i] !~ /^ *([a-z0-9_]+|"")( [a-z0-9_]+)* *$/ && l[i] !~ /^ *\( ?([a-z0-9_]+|"") ?->> ?~ ?\) *$/) return 0
+  return k > 0
 }
 function sure(x,   m, t, i, c, p, a) {
   m = masque(x)
@@ -124,7 +150,8 @@ function sure(x,   m, t, i, c, p, a) {
     return 1
   }
   if (m ~ /^create type [^ ]+ as enum ?\(/) { sub(/^create type /, "", x); enumeration[cle(mot(x))] = 1; return 1 }
-  if (m ~ /^create index / || m ~ /^alter type [^ ]+ add value / || m ~ /^comment on /) return 1
+  if (m ~ /^create index /) return index_sur(x)
+  if (m ~ /^alter type [^ ]+ add value / || m ~ /^comment on /) return 1
   if (m ~ /^create unique index /) {
     sub(/^create unique index (concurrently )?(if not exists )?/, "", x); mot(x); x = sauter(x)
     if (x !~ /^on /) return 0
@@ -164,7 +191,10 @@ END {
     }
     if (c == "\"") {
       p = index(substr(texte, i + 1), "\""); if (!p) { mauvais = 1; break }
-      c = substr(texte, i, p + 1); gsub(/[ \t\r\n;(),]/, "_", c); sortie = sortie c; i += p + 1; continue
+      c = substr(texte, i, p + 1)
+      # Nom inhabituel (espace, point, guillemet doublé…) : il pourrait être pris pour un autre
+      if (c !~ /^"[A-Za-z0-9_-]+"$/ || substr(sortie, length(sortie)) == "\"") { mauvais = 1; break }
+      sortie = sortie c; i += p + 1; continue
     }
     if (c == "$" && match(substr(texte, i), /^\$[A-Za-z0-9_]*\$/)) {
       # Collé à un nom, « $ » en fait partie et n ouvre pas de bloc : trop trompeur pour être accepté
@@ -175,8 +205,8 @@ END {
     }
     sortie = sortie tolower(c); i++
   }
-  if (mauvais) { print "texte, commentaire ou bloc non terminé, ou « $ » collé à un nom"; exit }
-  gsub(/[ \t\r\n\f]+/, " ", sortie); k = split(sortie, instr, ";")
+  if (mauvais) { print "texte, commentaire ou bloc non terminé, nom inhabituel, ou « $ » collé à un nom"; exit }
+  gsub(/[ \t\r\n\f\013]+/, " ", sortie); k = split(sortie, instr, ";")
   for (j = 1; j <= k; j++) {
     x = instr[j]; sub(/^ /, "", x); sub(/ $/, "", x)
     if (x != "" && !sure(x)) print substr(x, 1, 200)
@@ -184,6 +214,24 @@ END {
 }'
 if [[ -n "$nouvelles" ]]; then
   echo "Migrations à appliquer :"; printf '  %s\n' "$nouvelles"
+  # Lignes que la base refuserait après une migration qui ajoute des contraintes : comptées avec la nouvelle image, en
+  # lecture seule, sur la base actuelle. Contrôle fourni par l'API ; une image qui ne l'a pas répond « non ». Le code de
+  # sortie ne suffit pas : seule une réponse qui dit « total 0 » laisse continuer.
+  controle="$(lire_image "$IMAGE" sh -c 'if [ -f dist/scripts/controle-durcissement.js ]; then echo oui; else echo non; fi')" || annuler "contenu de la nouvelle image illisible"
+  if [[ "$controle" == oui ]]; then
+    echo "Contrôle des données avant migration :"
+    code=0; rapport="$(compose run --rm --no-deps -T api node dist/scripts/controle-durcissement.js)" || code=$?
+    [[ -z "$rapport" ]] || printf '%s\n' "$rapport"
+    totaux="$(grep -oE '"total"[[:space:]]*:[[:space:]]*[0-9]+' <<<"$rapport" | grep -oE '[0-9]+$' | sort -u)" || true
+    if [[ $code != 0 || "$totaux" =~ [1-9] ]]; then
+      annuler "des lignes seraient refusées par la base, ou le contrôle n'a pas pu se faire : corriger chaque ligne citée à la main dans l'admin, puis relancer"
+    fi
+    [[ "$totaux" == 0 ]] || annuler "réponse du contrôle des données vide ou sans total : impossible de savoir si des lignes seraient refusées ; relancer, puis demander de l'aide si cela se répète"
+  elif [[ "$controle" == non ]]; then
+    echo "⚠ contrôle des données absent de cette image : les lignes que de nouvelles contraintes refuseraient ne sont pas comptées. La base annulera la migration s'il y en a, sans toucher à l'API en service."
+  else
+    annuler "contenu de la nouvelle image illisible (réponse « ${controle:-vide} » au lieu de oui ou non)"
+  fi
   for m in $nouvelles; do
     sql="$(lire_image "$IMAGE" cat "drizzle/$m")" || annuler "migration $m illisible"
     [[ -n "${sql//[[:space:]]/}" ]] || annuler "migration $m illisible (vide)"
@@ -197,14 +245,15 @@ fi
 # Conteneur à usage unique de la nouvelle image : mêmes variables et réseaux que l'API, mais invisible de Traefik
 compose run --rm --no-deps -T api node dist/src/db/migrate.js || annuler "migration en échec (annulée par la base)"
 # L'image gardée est le secours de « --revenir » : remplacée seulement maintenant qu'une image différente est prête, et
-# seulement par une image qui fonctionne. Relancer le script sans nouveauté, ou un échec, ne la change pas.
+# seulement par une image qui fonctionnait au lancement du script. Relancer le script sans nouveauté, ou un échec, ne la change pas.
 etat="$(sante)"
-if [[ "$etat" == healthy ]]; then
+if [[ "$depart" == healthy ]]; then
   docker tag "$ancienne" "$GARDEE"; echo "✔ Image en service gardée sous le nom $GARDEE"
+  [[ "$etat" == healthy ]] || echo "⚠ L'API en service ne va plus bien ($etat) depuis la préparation : lire ses journaux avant de cliquer sur Deploy."
 elif docker image inspect "$GARDEE" >/dev/null 2>&1; then
-  echo "⚠ L'API en service n'est pas en bonne santé ($etat) : l'image gardée auparavant est conservée, « --revenir » la remettra."
+  echo "⚠ L'API en service n'est pas en bonne santé ($depart) : l'image gardée auparavant est conservée, « --revenir » la remettra."
 else
-  echo "⚠ L'API en service n'est pas en bonne santé ($etat) et aucune image n'est gardée : « --revenir » ne sera pas possible."
+  echo "⚠ L'API en service n'est pas en bonne santé ($depart) et aucune image n'est gardée : « --revenir » ne sera pas possible."
 fi
 echo "✔ Migrations appliquées, l'API en service n'a pas été touchée ($etat)"
 echo "À faire maintenant : Dokploy → Compose « wisal$([[ -n "$SUFFIXE" ]] && echo '-recette') » → Deploy (la construction est déjà faite)."

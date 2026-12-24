@@ -142,6 +142,17 @@ set -e
 [ ! -e "$T/sauvegardes/.derniere-reussite" ] && ok "pas de témoin de réussite si la vérification échoue"
 rm -rf "$DEPOT"
 
+# « df » remplacé : occupations choisies ($T/disque/serveur et $T/disque/externe), quel que soit le disque de cette machine
+mkdir -p "$T/disque"
+cat > "$T/disque/df" <<'DF'
+#!/bin/sh
+for d; do :; done   # dernier argument : le dossier mesuré
+n=serveur; case "$d" in */externe) n=externe ;; esac
+v=$(cat "${0%/*}/$n"); [ "$v" = panne ] && exit 1
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nnas:/mon partage 1000 1 1 %s%% %s\n' "$v" "$d"
+DF
+chmod +x "$T/disque/df"; echo 50 > "$T/disque/serveur"; echo 50 > "$T/disque/externe"
+
 echo "7. Refus et cas d'erreur"
 set +e
 "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD= "$SCRIPT" >/dev/null 2>&1; [ $? -eq 1 ] && ok "refus sans mot de passe" || ko "devait refuser sans mot de passe"
@@ -150,7 +161,11 @@ set +e
 "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_KEEP_DAILY=sept "$SCRIPT" >/dev/null 2>&1; [ $? -eq 1 ] && ok "rotation invalide refusée" || ko "rotation invalide acceptée"
 [ ! -d "$DEPOT" ] && ok "rien d'écrit après un refus"
 rm -f "$T/externe/.wisal-externe" "$T/sauvegardes/.derniere-reussite"
-"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$SCRIPT" >/dev/null 2>&1; [ $? -eq 3 ] && ok "code 3 sans destination externe" || ko "devait signaler l'absence de copie externe"
+# Sans copie externe et disque presque plein : une première copie locale pourrait arrêter PostgreSQL (G7)
+echo 90 > "$T/disque/serveur"; "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" PATH="$T/disque:$PATH" "$SCRIPT" > "$T/sortie7.log" 2>&1; R=$?
+[ $R -eq 1 ] && [ ! -e "$T/sauvegardes/depot-local" ] && [ ! -d "$T/sauvegardes/bases" ] && grep -q 'sauvegarde locale refusée' "$T/sortie7.log" && ok "sans destination externe, disque à 90 % : aucune copie locale, code 1" || { cat "$T/sortie7.log"; ko "copie locale sur un disque plein (code $R)"; }
+echo 89 > "$T/disque/serveur"
+"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" PATH="$T/disque:$PATH" "$SCRIPT" >/dev/null 2>&1; [ $? -eq 3 ] && ok "code 3 sans destination externe" || ko "devait signaler l'absence de copie externe"
 [ -f "$T/sauvegardes/depot-local/config" ] && [ ! -e "$T/sauvegardes/.derniere-reussite" ] && ok "dépôt de secours local, pas de témoin de réussite"
 "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" SAUVEGARDE_BASES="dokt_inexistante" "$SCRIPT" >/dev/null 2>&1; [ $? -eq 1 ] && ok "échec si la base est introuvable" || ko "échec non détecté"
 [ ! -d "$T/sauvegardes/bases" ] && ( flock -n 9 ) 9>>"$T/sauvegardes/.verrou-sauvegarde" && ok "verrou libéré et vidages effacés après échec" || ko "verrou ou vidage resté"
@@ -203,6 +218,37 @@ grep -q . "$T/arguments-curl" && ! grep -q 're_FACTICE_test_alerte\|/battement/'
 "${COMMUN[@]}" "${AVIS[@]}" SAUVEGARDE_BASES=dokt_inexistante SAUVEGARDE_URL_ALERTE="http://127.0.0.1:1/injoignable" "$SCRIPT" > "$T/sortie9d.log" 2>&1; R=$?
 [ $R -eq 1 ] && grep -q 'alerte e-mail non envoyée (réponse HTTP 000' "$T/sortie9d.log" && ok "Resend injoignable : échec consigné" || ko "Resend injoignable (code $R)"
 set -e
+
+echo "9 bis. Disques (df remplacé : occupations choisies)"
+# Sans mot de passe, la sauvegarde est refusée tout de suite : la mesure des disques doit avoir lieu quand même
+disques() { # $1 occupation du serveur, $2 de l'externe, $3 code HTTP de l'envoi → $T/sortie-disque, courriels « disque » partis
+  echo "$1" > "$T/disque/serveur"; echo "$2" > "$T/disque/externe"; : > "$T/arguments-curl"
+  "${COMMUN[@]}" "${AVIS[@]}" BACKUP_RESTIC_PASSWORD= PATH="$T/disque:$PATH" SAUVEGARDE_URL_ALERTE="http://127.0.0.1:$PORT/${3:-200}" "$SCRIPT" > "$T/sortie-disque" 2>&1 || true
+  COURRIELS=$(grep -c 'Disque' "$T/arguments-curl" || true)
+}
+MARQUE="$T/sauvegardes/.alerte-disque"; rm -f "$MARQUE"
+disques 79 12; [ "$COURRIELS" = 0 ] && grep -q 'disque du serveur : 79 %' "$T/sortie-disque" && grep -q 'stockage externe : 12 %' "$T/sortie-disque" && ok "sous 80 % : mesuré et journalisé, aucun e-mail" || { cat "$T/sortie-disque"; ko "disque à 79 %"; }
+disques 80 12; [ "$COURRIELS" = 1 ] && grep -q 'Disque presque plein : disque du serveur 80 %' "$T/arguments-curl" && ok "80 % : avertissement" || { cat "$T/sortie-disque"; ko "disque à 80 % ($COURRIELS courriel)"; }
+disques 95 95; [ "$COURRIELS" = 0 ] && ok "deuxième passage le même jour : aucun nouvel e-mail" || ko "plusieurs e-mails le même jour"
+echo 2020-01-01 > "$MARQUE"; disques 85 90; [ "$COURRIELS" = 1 ] && grep -q 'Disque plein : disque du serveur 85 %, stockage externe 90 %' "$T/arguments-curl" && ok "90 % : alerte, un seul e-mail pour les deux disques" || { cat "$T/arguments-curl"; ko "disque à 90 % ($COURRIELS courriel)"; }
+rm -f "$MARQUE"; disques 91 10 429; [ "$COURRIELS" = 1 ] && [ ! -e "$MARQUE" ] && grep -q 'non envoyée (réponse HTTP 429' "$T/sortie-disque" && ok "e-mail refusé : nouvel essai au passage suivant" || ko "refus de Resend pris pour un envoi"
+disques panne 10; [ "$COURRIELS" = 0 ] && grep -q 'disque du serveur : occupation illisible' "$T/sortie-disque" && grep -q 'mot de passe\|BACKUP_RESTIC_PASSWORD' "$T/sortie-disque" && ok "mesure impossible : dit au journal, le script continue" || { cat "$T/sortie-disque"; ko "mesure impossible"; }
+rm -f "$T/externe/.wisal-externe"; disques 10 99; [ "$COURRIELS" = 0 ] && ! grep -q 'stockage externe' "$T/sortie-disque" && ok "stockage externe non monté : pas mesuré (ce serait le disque du serveur)" || ko "dossier local pris pour le stockage externe"
+touch "$T/externe/.wisal-externe"
+rm -f "$MARQUE"; disques 10 95; [ "$COURRIELS" = 1 ] && grep -q 'les prochaines sauvegardes' "$T/arguments-curl" && ! grep -q 'PostgreSQL' "$T/arguments-curl" && ok "seul le stockage externe est plein : l'e-mail parle des sauvegardes" || { cat "$T/arguments-curl"; ko "texte de l'e-mail"; }
+# Partage NFS qui ne répond plus : tout accès attend sans fin
+# shellcheck disable=SC2016  # script écrit tel quel
+printf '#!/bin/sh\ncase "$2" in */externe/*) sleep 300 ;; esac\nexec /usr/bin/test "$@"\n' > "$T/disque/test"; chmod +x "$T/disque/test"
+rm -f "$MARQUE"; AVANT=$(date +%s); disques 95 10; DUREE=$(( $(date +%s) - AVANT ))
+[ "$COURRIELS" = 1 ] && grep -q 'disque du serveur 95 %' "$T/arguments-curl" && grep -q 'stockage externe : ne répond pas' "$T/sortie-disque" && [ "$DUREE" -lt 120 ] && ok "stockage externe bloqué : dit au journal, l'alerte du serveur part ($DUREE s)" || { cat "$T/sortie-disque"; ko "stockage externe bloqué ($DUREE s)"; }
+# Le même blocage, sauvegarde complète : pas de repli sur le disque du serveur s'il est à 95 %
+mv "$T/sauvegardes/depot-local" "$T/depot-local-garde"; rm -f "$MARQUE" "$T/sauvegardes/.derniere-reussite"; : > "$T/arguments-curl"; R=0
+"${COMMUN[@]}" "${AVIS[@]}" PATH="$T/disque:$PATH" SAUVEGARDE_URL_ALERTE="http://127.0.0.1:$PORT/200" "$SCRIPT" > "$T/sortie-disque" 2>&1 || R=$?
+[ $R -eq 1 ] && [ ! -e "$T/sauvegardes/depot-local" ] && [ ! -e "$T/sauvegardes/.derniere-reussite" ] && grep -q 'aucune sauvegarde cette nuit' "$T/arguments-curl" && ok "stockage externe bloqué, disque du serveur à 95 % : aucune copie locale, alerte claire" || { cat "$T/sortie-disque"; ko "repli local sur un disque plein (code $R)"; }
+mv "$T/depot-local-garde" "$T/sauvegardes/depot-local"
+rm -f "$T/disque/test"
+echo 97 > "$T/disque/serveur"; echo 97 > "$T/disque/externe"; rm -f "$MARQUE"
+"${COMMUN[@]}" "${AVIS[@]}" PATH="$T/disque:$PATH" SAUVEGARDE_URL_ALERTE="http://127.0.0.1:$PORT/200" "$SCRIPT" > "$T/sortie-disque" 2>&1 && grep -q '1 destination(s) externe(s)' "$T/sortie-disque" && ok "disques à 97 % : alerte, et la sauvegarde se fait quand même" || { cat "$T/sortie-disque"; ko "sauvegarde empêchée par la mesure"; }
 
 echo "10. Restauration sur une base migrée plus loin que la sauvegarde (wisal-restauration, docs/09 § 13.4)"
 q() { local base="$1"; shift; psql -X -q -At -v ON_ERROR_STOP=1 -d "$base" "$@"; }
@@ -335,6 +381,10 @@ if [[ "$PGHOST" != /* ]] && command -v docker >/dev/null 2>&1 && docker info >/d
   fichiers 'mkdir -p /donnees/storage/public; cd /donnees/storage/public; echo avant > a.webp; echo perdue > b.webp; chown -R 1000:1000 /donnees/storage; touch /externe/.wisal-externe'
   service wisal-sauvegarde > "$T/sortie12.log" 2>&1 || { cat "$T/sortie12.log"; ko "sauvegarde dans le conteneur"; }
   ok "sauvegarde dans le conteneur durci (uid 1000, lecture seule, aucune capacité)"
+  # Volume Docker : df doit voir le disque de l'hôte qui le porte, sans privilège
+  HOTE_PCT=$(df -P "$(docker info -f '{{.DockerRootDir}}')" 2>/dev/null | awk 'NR == 2 { print $(NF - 1) + 0 }') || true
+  VU_PCT=$(sed -n 's/.*disque du serveur : \([0-9]*\) %.*/\1/p' "$T/sortie12.log" | head -n 1)
+  [ -n "$VU_PCT" ] && { [ -z "$HOTE_PCT" ] || { [ $((VU_PCT - HOTE_PCT)) -le 1 ] && [ $((HOTE_PCT - VU_PCT)) -le 1 ]; }; } && ok "occupation du disque de l'hôte lue depuis le conteneur ($VU_PCT %, hôte : ${HOTE_PCT:-illisible sans root} %)" || ko "disque vu du conteneur : ${VU_PCT:-rien}, hôte : $HOTE_PCT"
   service wisal-restauration essai > "$T/sortie12b.log" 2>&1 || { cat "$T/sortie12b.log"; ko "essai de restauration dans le conteneur"; }
   ok "wisal-restauration essai dans le conteneur"
   fichiers 'cd /donnees/storage/public; echo apres > a.webp; rm b.webp; echo ajoutee > c.webp'
