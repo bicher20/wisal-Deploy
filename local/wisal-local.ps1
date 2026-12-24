@@ -92,7 +92,11 @@ $Archives = @{
 }
 
 # ------------------------------------------------------------------------------------------------ Racine et ports
-function Chemin-Complet([string]$c) { return [IO.Path]::GetFullPath($c.Trim('"', ' ')).TrimEnd('\') }
+function Chemin-Complet([string]$c) {
+  $c = $c.Trim('"', ' ')
+  if ($c -match '^[A-Za-z]:$') { $c += '\' }      # « C: » seul désignerait le dossier courant
+  return [IO.Path]::GetFullPath($c).TrimEnd('\')
+}
 
 $RacineParDefaut = Chemin-Complet (Join-Path $env:USERPROFILE 'wisal-local')
 if ($Racine) { $Racine = Chemin-Complet $Racine } else { $Racine = $RacineParDefaut }
@@ -100,9 +104,17 @@ if ($Racine) { $Racine = Chemin-Complet $Racine } else { $Racine = $RacineParDef
 $EstEssai = Test-Path -LiteralPath (Join-Path $Racine 'essai-du-kit.txt')
 
 $FichierKit = Join-Path $Racine 'kit.json'
+# Marque écrite par le kit : valable seulement si elle dit « wisal-local » et désigne ce dossier-ci. Le kit.json d'un autre
+# projet, ou une installation copiée ailleurs, ne compte pas.
+function Lire-Marque {
+  try { $m = [IO.File]::ReadAllText($FichierKit) | ConvertFrom-Json } catch { return $null }
+  if ("$($m.kit)" -ne 'wisal-local' -or $m.format -ne 1 -or "$($m.racine)" -ne $Racine -or "$($m.decalagePorts)" -notmatch '^\d{1,5}$') { return $null }
+  return $m
+}
 $Decalage = $DecalagePorts
-if (Test-Path -LiteralPath $FichierKit) {
-  $Decalage = [int]([IO.File]::ReadAllText($FichierKit) | ConvertFrom-Json).decalagePorts
+$Marque = Lire-Marque
+if ($Marque) {
+  $Decalage = [int]$Marque.decalagePorts
   if ($PSBoundParameters.ContainsKey('DecalagePorts') -and $DecalagePorts -ne $Decalage) {
     Write-Host "ERREUR : cette installation utilise le décalage de ports $Decalage ($FichierKit)." -ForegroundColor Red; exit 1
   }
@@ -256,40 +268,80 @@ function Defauts-Racine {
   return $defauts
 }
 
-# Un dossier existant qui n'est pas une installation n'est jamais touché, quelle que soit la commande : « -Racine C:\R&D »
-# tapé sans guillemets arrive ici sous la forme C:\R, qui peut être le dossier de quelqu'un d'autre
-function Verifier-Occupation {
-  if (-not (Test-Path -LiteralPath $Racine)) { return }
-  $connu = @('kit.json', 'kit.verrou', 'essai-du-kit.txt', 'outils\node', 'outils\pgsql', 'depots\wisal-backend') | Where-Object { Test-Path -LiteralPath (Join-Path $Racine $_) }
-  if (-not $connu -and @(Get-ChildItem -LiteralPath $Racine -Force | Select-Object -First 1).Count) { Echec "$Racine existe déjà et contient autre chose que Wisal : rien n'y a été changé. Choisissez un dossier neuf, et mettez le chemin entre guillemets." }
+# Installation faite avant cette marque : trois traces écrites par l'ancien kit, vérifiées dans leur contenu. La commande
+# suivante y ajoute la marque, sans rien changer d'autre.
+function Ancienne-Installation {
+  try {
+    if ([IO.File]::ReadAllText((Join-Path $PgDonnees 'PG_VERSION')).Trim() -ne '16') { return $false }
+    if (([IO.File]::ReadAllText((Join-Path $DepotBack 'package.json')) | ConvertFrom-Json).name -ne 'wisal-backend') { return $false }
+    $env0 = [IO.File]::ReadAllText($EnvBack)
+    return $env0 -match '(?m)^# G.*wisal-local\.ps1' -and $env0 -match "(?m)^DATABASE_URL=postgresql://postgres@127\.0\.0\.1:$PortPg/$BaseDev\s*$"
+  } catch { return $false }
 }
 
-function Verifier-Racine {
+# Un dossier existant qui n'est pas une installation n'est jamais touché, quelle que soit la commande : « -Racine C:\R&D »
+# arrive ici sous la forme C:\R, qui peut être le dossier de quelqu'un d'autre
+function Verifier-Occupation {
+  if ($Racine -match '^[A-Za-z]:\\?$') { Echec "$Racine est un disque entier. Choisissez un dossier." }
+  if (-not (Test-Path -LiteralPath $Racine) -or -not @(Get-ChildItem -LiteralPath $Racine -Force | Select-Object -First 1).Count) { return }
+  if ($Marque -or (Ancienne-Installation)) { return }
+  $aide = "Choisissez un dossier neuf. Un chemin qui contient « & » ou « % » est coupé par Windows avant d'arriver ici : évitez ces signes."
+  if (Test-Path -LiteralPath $FichierKit) { $aide = "Son kit.json n'est pas celui d'une installation faite ici. Si vous avez déplacé ou copié Wisal, écrivez le bon dossier à la ligne « racine » de $FichierKit." }
+  elseif (Test-Path -LiteralPath (Join-Path $Outils 'node\node.exe')) { $aide = 'Si c''est une installation inachevée d''une ancienne version du kit, renommez ce dossier, puis relancez « wisal install ».' }
+  Echec "$Racine existe déjà et le kit n'y reconnaît pas une installation de Wisal : rien n'y a été changé.`n$aide"
+}
+
+function Verifier-Racine([switch]$DemanderDossier) {
   $defauts = @(Defauts-Racine)
   if ($defauts.Count) { Echec "$($defauts -join "`n")`nRien n'a été installé. Dossier conseillé : wisal install -Racine C:\wisal" }
+  Verifier-Occupation
+  # Windows peut avoir coupé le chemin tapé : la personne lit le dossier vraiment retenu avant que rien ne soit écrit
+  if ($DemanderDossier -and -not (Test-Path -LiteralPath (Join-Path $PgDonnees 'PG_VERSION'))) { Confirmer 'OUI' "Wisal va être installé dans ce dossier : $Racine" }
   if (-not (Test-Path -LiteralPath $Racine)) {
     if ($Racine -notmatch '[^\x20-\x7E]') { return }
     # Le nom court n'existe qu'une fois le dossier créé : on le crée, vide, et on le retire s'il ne convient pas
     Nouveau-Dossier $Racine
     try { Chemin-Postgres $Racine | Out-Null; Ajouter-Chemins } catch { [IO.Directory]::Delete($Racine, $false); Echec "$($_.Exception.Message)`nRien n'a été installé." }
-    return
   }
-  Verifier-Occupation
 }
 
 # Hors de votre dossier personnel, un dossier neuf hérite des droits du disque : les autres comptes du PC pourraient lire
 # les clés et les codes, et remplacer les programmes. Comptes admis : vous, le système et les administrateurs.
-function Racine-Ouverte {
-  if ("$Racine\".StartsWith("$($env:USERPROFILE.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase)) { return $false }
+function Est-Ouvert([string]$chemin) {
+  $prive = "$Racine\".StartsWith("$($env:USERPROFILE.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase)
   $admis = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4')
-  $regles = [IO.Directory]::GetAccessControl($Racine).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+  if ([IO.Directory]::Exists($chemin)) { $droits = [IO.Directory]::GetAccessControl($chemin) } else { $droits = [IO.File]::GetAccessControl($chemin) }
+  # Dans votre dossier personnel, les droits hérités sont ceux de Windows : seuls ceux ajoutés à la main comptent
+  $regles = $droits.GetAccessRules($true, -not $prive, [Security.Principal.SecurityIdentifier])
   return @($regles | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and $admis -notcontains $_.IdentityReference.Value }).Count -gt 0
 }
+# Dossier de l'installation, et ce qui contient des clés, des codes, des données ou des programmes
+function Chemins-Sensibles {
+  $l = @($Racine, $Outils, $Depots, $DepotBack, $EnvBack, $ComptesDemo, $Donnees, $PgDonnees, $Journaux, $Sauvegardes, (Join-Path $Depots 'wisal-front\.env.local'), (Join-Path $Depots 'wisal-admin\.env.local'))
+  foreach ($d in @($Journaux, $Sauvegardes)) { if (Test-Path -LiteralPath $d) { $l += Get-ChildItem -LiteralPath $d -Force | ForEach-Object { $_.FullName } } }
+  return @($l | Where-Object { Test-Path -LiteralPath $_ })
+}
+function Chemins-Ouverts { return @(Chemins-Sensibles | Where-Object { Est-Ouvert $_ }) }
+function Resumer-Chemins([string[]]$l) {
+  $courts = @($l | Select-Object -First 3 | ForEach-Object { if ($_ -eq $Racine) { $_ } else { $_.Substring($Racine.Length + 1) } }) -join ', '
+  if ($l.Count -gt 3) { $courts += " et $($l.Count - 3) autre(s)" }
+  return $courts
+}
 function Fermer-Racine {
-  if (-not (Racine-Ouverte)) { return }
+  $ouverts = @(Chemins-Ouverts)
+  if ($ouverts.Count -eq 0) { return }
   $admis = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544')
   if ($admis -notcontains [IO.Directory]::GetAccessControl($Racine).GetOwner([Security.Principal.SecurityIdentifier]).Value) { Echec "$Racine appartient à un autre compte de ce PC : choisissez un autre dossier." }
-  Limiter-A-Moi $Racine
+  if ($ouverts -contains $Racine) { Limiter-A-Moi $Racine }
+  foreach ($c in $ouverts) {
+    if ($c -eq $Racine) { continue }
+    # Retire les droits propres à cet élément : il reprend ceux du dossier de l'installation
+    if ([IO.Directory]::Exists($c)) { $n = New-Object Security.AccessControl.DirectorySecurity; $n.SetAccessRuleProtection($false, $false); [IO.Directory]::SetAccessControl($c, $n) }
+    else { $n = New-Object Security.AccessControl.FileSecurity; $n.SetAccessRuleProtection($false, $false); [IO.File]::SetAccessControl($c, $n) }
+  }
+  # Relu avant d'être annoncé
+  $reste = @(Chemins-Ouverts)
+  if ($reste.Count) { Echec "d'autres comptes de ce PC gardent un accès à : $(Resumer-Chemins $reste). Retirez-le (clic droit, Propriétés, Sécurité), puis recommencez." }
   Info "$Racine : accès limité à votre compte Windows"
 }
 
@@ -328,12 +380,12 @@ function Prendre-Verrou {
   Verifier-Occupation
   Nouveau-Dossier $Racine
   Fermer-Racine            # avant d'y écrire quoi que ce soit
+  if (-not $Marque) {      # avant tout le reste : une première commande coupée doit rester reconnue
+    Ecrire-Texte $FichierKit @((@{ kit = 'wisal-local'; format = 1; racine = $Racine; decalagePorts = $Decalage } | ConvertTo-Json))
+  }
   try { $script:Verrou = New-Object IO.FileStream((Join-Path $Racine 'kit.verrou'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
   catch [IO.IOException] { Echec 'une autre commande du kit est en cours. Attendez qu''elle se termine, puis recommencez.' }
   foreach ($d in @($Journaux, $Donnees)) { Nouveau-Dossier $d }
-  if (-not (Test-Path -LiteralPath $FichierKit)) {
-    Ecrire-Texte $FichierKit @((@{ format = 1; racine = $Racine; decalagePorts = $Decalage } | ConvertTo-Json))
-  }
 }
 
 function Confirmer([string]$mot, [string]$question) {
@@ -679,7 +731,13 @@ function Extraire([string]$archive, [string]$vers) {
 function Installer-Outil([string]$outil, [string]$dossier, [string]$preuve) {
   $cible = Join-Path $Outils $dossier
   if (-not (Test-Path -LiteralPath (Join-Path $cible $preuve))) {
+    # Un dossier déjà là et sans la marque du kit n'est pas le sien : jamais effacé
+    $temoinOutil = Join-Path $cible '.wisal-outil'
+    if ((Test-Path -LiteralPath $cible) -and @(Get-ChildItem -LiteralPath $cible -Force | Select-Object -First 1).Count) {
+      if (-not (Test-Path -LiteralPath $temoinOutil) -or -not [IO.File]::ReadAllText($temoinOutil).StartsWith('wisal-local ')) { Echec "$cible contient des fichiers que le kit n'a pas installés, et il y manque $preuve. Déplacez ce dossier, puis relancez « wisal install »." }
+    }
     Extraire (Telecharger $outil) $cible
+    Ecrire-Texte $temoinOutil @("wisal-local $($Archives[$outil].Fichier)")
     if (-not (Test-Path -LiteralPath (Join-Path $cible $preuve))) { Echec "$preuve introuvable dans l'archive $outil" }
   }
   Ok $outil
@@ -975,7 +1033,41 @@ function Revenir {
     Natif { & git -C $chemin cat-file -e "$($v.code.$d)^{commit}" 2>&1 | Out-Null }; Verifier-Code "recherche du code précédent ($d)"
   }
   Refuser-Ports-Pris
-  Arreter-Services @('admin', 'site', 'worker', 'api')
+  $avant = Services-Actifs
+  try { $sauvegarde = Choisir-Retour $v }
+  catch { $erreur = $_; Remettre-Services $avant; throw $erreur }      # rien n'a encore été changé
+  $actuel = Code-Actuel
+  try {
+    Arreter-Services @('admin', 'site', 'worker', 'api')
+    Titre 'Code précédent'
+    Placer-Code $v.code
+    Installer-Dependances
+    if ($sauvegarde) { Restaurer $sauvegarde.FullName -Confirmee }
+  } catch {
+    $erreur = $_
+    Attention 'retour abandonné, le code est remis comme avant cette commande.'
+    Placer-Code $actuel
+    if (@($DepotsWisal | Where-Object { -not (Dependances-A-Jour $_) }).Count) { Attention 'des dépendances sont restées incomplètes. Les services sont arrêtés : lancez « wisal install », puis « wisal start ».' }
+    else { Remettre-Services $avant }
+    throw $erreur
+  }
+  Demarrer-Tout
+  Afficher-Adresses
+  Info 'Refaites « wisal mettre-a-jour » quand l''équipe aura corrigé la version.'
+  Write-Host ''; Write-Host 'WISAL_RETOUR_OK' -ForegroundColor Green
+}
+
+# Remet les services d'avant la commande, ou dit exactement ce qui est arrêté
+function Remettre-Services([string[]]$avant) {
+  try { Retablir-Services $avant; if ($avant) { Info 'les services sont dans leur état d''avant.' } }
+  catch {
+    $manque = @($avant | Where-Object { (Services-Actifs) -notcontains $_ } | ForEach-Object { $Titres[$_] })
+    Attention "$($_.Exception.Message)`n    Arrêté(s) : $($manque -join ', '). Pour relancer : wisal start"
+  }
+}
+
+# La sauvegarde à reprendre avec l'ancien code, ou rien si la base n'a pas changé. Les services continuent de tourner.
+function Choisir-Retour($v) {
   Demarrer-Service 'postgres'
   Verifier-Base-Locale
   # Si la base a déjà été migrée, l'ancien code demande aussi les anciennes données
@@ -988,17 +1080,7 @@ function Revenir {
     if (-not $sauvegarde) { Echec 'la base a été migrée et aucune sauvegarde ne correspond au code précédent : rien n''a été modifié. Prévenez l''équipe.' }
     Confirmer 'REVENIR' "Le code du $($v.date) sera remis, avec les données de la sauvegarde $($sauvegarde.Name). L'état actuel est sauvegardé avant."
   }
-  $actuel = Code-Actuel
-  Titre 'Code précédent'
-  Placer-Code $v.code
-  try {
-    Installer-Dependances
-    if ($sauvegarde) { Restaurer $sauvegarde.FullName -Confirmee }
-  } catch { Attention 'retour abandonné, le code est remis comme avant cette commande.'; Placer-Code $actuel; throw }
-  Demarrer-Tout
-  Afficher-Adresses
-  Info 'Refaites « wisal mettre-a-jour » quand l''équipe aura corrigé la version.'
-  Write-Host ''; Write-Host 'WISAL_RETOUR_OK' -ForegroundColor Green
+  return $sauvegarde
 }
 
 function Migrer([switch]$SansSauvegarde) {
@@ -1090,9 +1172,13 @@ function Preparer-Socle {
 
 # ------------------------------------------------------------------------------------------------ Sauvegarde
 function Limiter-A-Moi([string]$d) {
-  # Clés, données personnelles, codes : lisible par vous seul. Ce que le dossier contient ou contiendra en hérite.
-  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  Muet "Protection de $d" { & icacls.exe "$d" /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /Q 2>&1 } | Out-Null
+  # Clés, données personnelles, codes : lisible par vous seul. Toute la liste des droits est remplacée, y compris ceux donnés
+  # directement à un autre compte ; ce que le dossier contient ou contiendra en hérite.
+  $moi = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $droits = New-Object Security.AccessControl.DirectorySecurity
+  $droits.SetAccessRuleProtection($true, $false)
+  $droits.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($moi, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+  try { [IO.Directory]::SetAccessControl($d, $droits) } catch { Echec "protection de $d : $($_.Exception.GetBaseException().Message)" }
 }
 
 function Compter([string]$b, [string]$bFga) {
@@ -1200,6 +1286,24 @@ function Sauvegarder([string]$motif, [switch]$Automatique) {
 function Sauvegardes-Presentes {
   if (-not (Test-Path -LiteralPath $Sauvegardes)) { return @() }
   return @(Get-ChildItem -LiteralPath $Sauvegardes -Directory | Where-Object { $_.Name -notlike '*.partiel' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'manifeste.json')) } | Sort-Object Name -Descending)
+}
+
+function Taille-Lisible($octets) { if ($octets -ge 1GB) { return "$([math]::Round($octets / 1GB, 1)) Go" }; return "$([math]::Ceiling($octets / 1MB)) Mo" }
+
+# Toutes les copies, « -brute » et inachevées comprises, de la plus récente à la plus ancienne. Une copie est dite supprimable
+# si le kit ne la supprimera jamais lui-même, si elle n'a pas été demandée par la personne, et s'il existe une sauvegarde
+# complète plus récente.
+function Etat-Copies {
+  if (-not (Test-Path -LiteralPath $Sauvegardes)) { return }
+  $complete = $false
+  foreach ($d in Get-ChildItem -LiteralPath $Sauvegardes -Directory | Sort-Object Name -Descending) {
+    $octets = [long]0; foreach ($f in $d.GetFiles('*', 'AllDirectories')) { $octets += $f.Length }
+    $note = ''
+    if ($d.Name -like '*.partiel') { $note = '   (inachevée : peut être supprimée)' }
+    elseif ($complete -and $d.Name -match '-(avant-restauration|avant-reinitialisation)(-brute)?$') { $note = '   (peut être supprimée)' }
+    if ($d.Name -notlike '*.partiel' -and (Test-Path -LiteralPath (Join-Path $d.FullName 'manifeste.json'))) { $complete = $true }
+    [pscustomobject]@{ Nom = $d.Name; Octets = $octets; Note = $note }
+  }
 }
 
 # Appelée après une migration réussie seulement. Les 10 dernières sauvegardes « avant-migration » sont gardées. Celles faites
@@ -1566,7 +1670,7 @@ function Version-Outil([string]$outil) {
   $exe = Join-Path $Outils $exe
   if (-not (Test-Path -LiteralPath $exe)) { return '' }
   $option = '--version'; if ($outil -eq 'OpenFGA') { $option = 'version' }
-  $texte = (Natif { & $exe $option 2>&1 } | ForEach-Object { "$_" }) -join ' '
+  try { $texte = (Natif { & $exe $option 2>&1 } | ForEach-Object { "$_" }) -join ' ' } catch { return '' }      # fichier abîmé
   return [regex]::Match($texte, '(?<=\D)\d+\.\d+(\.\d+)?(\.windows\.\d+)?').Value
 }
 
@@ -1583,7 +1687,10 @@ function Diagnostiquer {
   $defauts = @(Defauts-Racine)
   foreach ($x in $defauts) { Mauvais $x; $erreurs++ }
   if ($defauts.Count) { Info 'dossier conseillé : wisal install -Racine C:\wisal' }
-  if ((Test-Path -LiteralPath $Racine) -and (Racine-Ouverte)) { Mauvais "$Racine est lisible par d'autres comptes de ce PC : « wisal stop » puis « wisal start » en limitent l'accès"; $erreurs++ }
+  if (Test-Path -LiteralPath $Racine) {
+    $ouverts = @(Chemins-Ouverts)
+    if ($ouverts.Count) { Mauvais "d'autres comptes de ce PC ont accès à : $(Resumer-Chemins $ouverts). « wisal start » retire cet accès"; $erreurs++ }
+  }
 
   Titre 'Outils'
   foreach ($o in @('Node.js', 'Git', 'PostgreSQL', 'PostGIS', 'Redis', 'OpenFGA')) {
@@ -1637,9 +1744,13 @@ function Diagnostiquer {
       if ($n) { Attention "$n migration(s) en attente : wisal migrate"; $alertes++ } else { Ok 'schéma à jour' }
     } catch { Mauvais $_.Exception.Message; $erreurs++ }
   } else { Info 'base arrêtée : schéma non contrôlé' }
-  $toutes = @(Sauvegardes-Presentes); $derniere = $toutes | Select-Object -First 1
-  if ($derniere) { Ok "dernière sauvegarde : $($derniere.Name) ($($toutes.Count) au total dans $Sauvegardes)" } else { Attention 'aucune sauvegarde : wisal backup'; $alertes++ }
-  if (Test-Path -LiteralPath $Sauvegardes) { foreach ($p in Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '*.partiel') { Attention "sauvegarde inachevée, à supprimer : $($p.FullName)"; $alertes++ } }
+  $copies = @(Etat-Copies)
+  if ($copies.Count) {
+    Ok "$($copies.Count) copie(s) dans $Sauvegardes : $(Taille-Lisible (($copies | Measure-Object -Property Octets -Sum).Sum)) en tout"
+    foreach ($c in $copies) { Info ("  {0,9}  {1}{2}" -f (Taille-Lisible $c.Octets), $c.Nom, $c.Note) }
+    if (@($copies | Where-Object { $_.Note }).Count) { Info 'Place à gagner : supprimez vous-même les copies marquées, si vous n''avez plus besoin de leurs données.' }
+  }
+  if (-not @(Sauvegardes-Presentes).Count) { Attention 'aucune sauvegarde : wisal backup'; $alertes++ }
   if (Test-Path -LiteralPath $AncienneListe) { Info 'processus.txt : ancien fichier, retiré au prochain « wisal stop »' }
 
   Write-Host ''
@@ -1735,7 +1846,7 @@ try {
   switch ($Commande) {
     'installer' {
       if (-not [Environment]::Is64BitOperatingSystem) { Echec 'Windows 64 bits requis' }
-      Verifier-Racine
+      Verifier-Racine -DemanderDossier
       Prendre-Verrou
       Reprendre-Bascule
       Refuser-Ports-Pris
