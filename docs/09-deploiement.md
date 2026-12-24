@@ -637,10 +637,10 @@ Au Deploy, Docker arrête l'ancienne API, puis la nouvelle applique les migratio
 bash ~/preparer-api.sh              # recette : --recette
 ```
 
-Le script garde l'image en service (`wisal-backend:precedente`), construit la nouvelle, puis applique ses migrations dans un conteneur à part. L'ancienne API répond pendant ce temps. `API_PREPAREE` : cliquer sur **Deploy**, la coupure se limite au redémarrage. Échec : rien n'a changé pour les visiteurs, ne pas cliquer sur Deploy. L'image gardée n'est remplacée qu'à la fin, quand une image différente est prête et que l'API en service est en bonne santé (« healthy ») : relancer le script sans nouveauté ne la change pas, et après un Deploy raté, relancer le script pour préparer un correctif ne fait pas perdre la bonne image. Limite : une API qui répond mais fonctionne mal est « healthy » ; dans ce cas, `--revenir` **avant** de préparer le correctif.
+Le script garde l'image en service (`wisal-backend:precedente`), construit la nouvelle, puis applique ses migrations dans un conteneur à part. L'ancienne API répond pendant ce temps. `API_PREPAREE` : cliquer sur **Deploy**, la coupure se limite au redémarrage. Échec : rien n'a changé pour les visiteurs, ne pas cliquer sur Deploy. L'image gardée n'est remplacée qu'à la fin, quand une image différente est prête et que l'API en service est en bonne santé (« healthy ») au lancement du script : relancer le script sans nouveauté ne la change pas, et après un Deploy raté, relancer le script pour préparer un correctif ne fait pas perdre la bonne image. Limite : une API qui répond mais fonctionne mal est « healthy » ; dans ce cas, `--revenir` **avant** de préparer le correctif.
 
-- **Migration additive** (nouvelles tables, colonnes ou valeurs, comme `0059_outbox_echecs`) : l'ancienne API et l'ancien worker continuent de fonctionner sur la base migrée. C'est le cas normal.
-- **Toute autre migration** : le script s'arrête et montre les instructions. Il n'accepte qu'une liste courte de simples ajouts : table et énumération nouvelles, index non unique, colonne facultative ou avec valeur par défaut, valeur d'énumération, commentaire ; et les contraintes, index uniques et clés étrangères qui portent sur une table ou une colonne créée par la même migration. Il s'arrête aussi si une migration déjà appliquée a changé de contenu : elle ne serait pas rejouée. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure. S'arrêter n'est pas un signe de défaut : beaucoup de migrations modifient aussi des données. Sur les 60 migrations de l'API (0000 à 0059), 32 passent, dont `0059_outbox_echecs`, et 28 s'arrêtent, la plupart parce qu'elles écrivent des données (`INSERT`, `UPDATE`, `DELETE`), les autres pour une contrainte, un index unique, un trigger, une extension, ou une colonne d'une énumération créée par une migration plus ancienne (le script ne peut pas la distinguer d'un type qui interdit le vide).
+- **Migration additive** (nouvelles tables, colonnes ou valeurs, comme `0059_outbox_echecs` et `0060_accords_invitations`) : l'ancienne API et l'ancien worker continuent de fonctionner sur la base migrée. C'est le cas normal.
+- **Toute autre migration** : le script s'arrête et montre les instructions. Il n'accepte qu'une liste courte de simples ajouts : table et énumération nouvelles, index non unique, colonne facultative ou avec valeur par défaut, valeur d'énumération, commentaire ; et les contraintes, index uniques et clés étrangères qui portent sur une table ou une colonne créée par la même migration. Il s'arrête aussi si une migration déjà appliquée a changé de contenu : elle ne serait pas rejouée. Suivre la PR : soit elle déclare l'ancienne version compatible (`--migrations-verifiees`), soit prendre une sauvegarde et faire le Deploy directement, avec une courte coupure. S'arrêter n'est pas un signe de défaut : beaucoup de migrations modifient aussi des données. Sur les 61 migrations de l'API (0000 à 0060), 33 passent, dont `0059_outbox_echecs` et `0060_accords_invitations`, et 28 s'arrêtent, la plupart parce qu'elles écrivent des données (`INSERT`, `UPDATE`, `DELETE`), les autres pour une contrainte, un index unique, un trigger, une extension, ou une colonne d'une énumération créée par une migration plus ancienne (le script ne peut pas la distinguer d'un type qui interdit le vide).
 - Le script lit le Compose du **dernier** Deploy. Si `wisal-deploy` change aussi `docker-compose.yml`, ce changement n'arrive qu'au Deploy lui-même.
 - Un nettoyage des images par Dokploy (*Docker Cleanup*) peut effacer l'image gardée : ne pas le lancer entre la préparation et la vérification.
 
@@ -652,21 +652,64 @@ Le script est essayé avec un faux Docker (`tests/tester-versions.sh`), pas enco
 
 1. Toutes les corrections prévues sont fusionnées, `main` est vert dans les trois dépôts.
 2. `bash scripts/versions.sh proposer --recette`, `pr --recette`, fusion, `git pull`, `publier --recette --simulation`, puis **accord de Marouane** et `publier --recette`.
-3. Deploy de la recette dans l'ordre du § 11.3, puis essai complet sur `test.wisal.ma` (§ 10 et § 18). Une correction refait un tour depuis l'étape 1.
+3. Mise à jour de la recette avec la même liste (§ 11.4), puis essai complet sur `test.wisal.ma` (§ 10 et § 18). Une correction refait un tour depuis l'étape 1.
 4. `bash scripts/versions.sh proposer --depuis-recette` : la production reçoit exactement les commits essayés. `pr`, fusion, `git pull`, `publier --simulation`.
-5. **Accord de Marouane pour la mise en ligne**, puis `publier`, et Deploy dans l'ordre du § 11.3.
+5. **Accord de Marouane pour la mise en ligne**, puis `publier`, et la liste du § 11.4, dans l'ordre.
 6. `wisal-doctor` sur le serveur et depuis le poste : WISAL PRÊT.
 
 Ne jamais forcer les anciennes versions avec `--sans-controle-ci` : cette API n'a ni mesure d'audience, ni `/health/ready`, et ses textes légaux sont provisoires.
 
 ### 11.3 Ordre de mise en ligne
 
-1. **Base** : migrations additives (`preparer-api.sh`), par exemple `0059_outbox_echecs`, avant le nouveau code.
+1. **Base** : migrations additives (`preparer-api.sh`), `0059_outbox_echecs` et `0060_accords_invitations`, avant le nouveau code.
 2. **API et worker** : Compose `wisal` → Deploy. Attendre `api` et `worker` « healthy » (jusqu'à 2 min pour le worker).
-3. **Admin** : `wisal-admin` → Deploy.
+3. **Admin** : `wisal-admin` → Deploy. **Saisir les partenaires** ici, avant le site (§ 11.4, étape 9).
 4. **Site** : `wisal-front` → Deploy.
 
 L'ancien admin et l'ancien site tournent quelques minutes avec la nouvelle API : elle doit donc rester compatible avec eux. L'inverse n'est pas garanti : un site plus récent que l'API peut appeler une route absente. Les trois Deploy se font **dans la même séance**, sans pause : certaines corrections de l'API attendent la version du site qui les accompagne. Exemple : l'API qui répond 401 à une session expirée ; tant que le site n'a pas suivi, un visiteur dans ce cas peut voir une erreur au lieu d'une reconnexion automatique. L'ordre reste API, admin, site, même si une PR parle de livraison « après le site ». Pour un **retour arrière**, suivre l'ordre inverse (site, admin, puis API), même si `publier` affiche toujours l'API en premier.
+
+### 11.4 Liste d'exploitation de cette version (à suivre dans l'ordre)
+
+Écrite le 24/12/2026 pour la version qui apporte les migrations 0059 et 0060. Chaque ligne dit ce qui est **vérifié** (par qui, comment) ou seulement **supposé**. Rien n'a encore été exécuté sur un serveur. « Base existante » : une base qui contient déjà des données, donc la recette ou une mise à jour ultérieure. À la première mise en ligne, la base de production est vide : les étapes marquées ◇ ne donnent alors rien, les lancer quand même prend une minute.
+
+Commandes `node dist/scripts/…` : Dokploy → Compose `wisal` → terminal du service `api`. Commandes `psql` : terminal du service `postgres`.
+
+**Avant le jour J**
+
+1. **Ce qui doit être livré ensemble** : API (`main` : #70, #75, #76, #78), admin avec les écrans *Partenaires* et *Annonces à attribuer*, site avec les cases d'accord et les pages `/accords` et `/invitation`. *Vérifié* : l'API est dans `main`. *Pas encore* : au 24/12, l'écran *Partenaires* de l'admin et le site des accords sont sur des branches. Avec cette API et l'ancien site, **aucune demande ne peut être transmise à un partenaire** : c'est voulu, d'où une seule séance. L'ancien admin peut aussi être déconnecté au bout d'une heure, et ne sait pas programmer une page.
+2. **Correction attendue avant la mise en ligne** : crédits ajoutés deux fois après une réponse perdue (constat J1), corrigée par la migration 0061 et l'admin. *Supposé* livré à temps.
+3. **Choix « au nom de qui »** à la publication d'une cession : le site doit le demander, puis l'API l'exiger, avant l'ouverture au public. *Supposé* : lots du site et de l'API en cours.
+4. **À faire relire par le juriste** : texte d'accord des partenaires, texte Academy sur le partage des coordonnées, durée du cookie `wisal_at` dans la politique de confidentialité (30 jours pour le cookie, 15 minutes pour le jeton), pièces gardées à la suppression d'un compte. *Supposé*, aucune réponse à ce jour.
+5. **Liste des partenaires** : préparer pour chacun le nom exact montré aux clients (160 caractères au plus), sa structure Wisal s'il en a une, et ses rubriques. Une fois qu'un client a accepté un partenaire, son nom et sa structure **ne changent plus** : il faut en créer un autre et désactiver l'ancien. *Vérifié* dans le code de l'API.
+
+**Le jour J**
+
+6. **Instantané netcup, puis `wisal-sauvegarde`** (§ 13.3).
+7. ◇ **Comptages avant**, à noter (lecture seule ; *vérifié* : requêtes essayées sur une base vide construite avec les 61 migrations) :
+   ```bash
+   # candidats déjà « Masqués » dont un recruteur a débloqué le profil : ce recruteur garde l'accès, les prévenir avant [juriste]
+   psql -U wisal -d wisal -Atc "select count(distinct u.candidate_id) from cv_unlocks u join candidate_profiles p on p.user_id = u.candidate_id where p.visibility = 'hidden'"
+   # projets déjà transmis avec l'ancien accord général : coordonnées et pièces se referment jusqu'à l'accord nommé
+   psql -U wisal -d wisal -Atc "select count(distinct r.id) from project_forwards f join project_requests r on r.id = f.request_id join leads l on l.id = r.lead_id where l.partner_consent_at is not null and f.status <> 'declined'"
+   ```
+8. **API et worker** : `bash ~/preparer-api.sh`, attendre `API_PREPAREE`, puis Compose `wisal` → Deploy. Les deux migrations passent sans arrêt (*vérifié* : analyse du script sur les vrais fichiers, et migrations appliquées sur un PostgreSQL d'essai). Si le script répond « migration en échec » avec « Journal des migrations incomplet », la base a perdu une ligne de son journal : ne rien forcer, l'ancienne API reste en ligne, demander de l'aide (*vérifié* dans le code ; aucune base existante contrôlée). Attendre `api` et `worker` « healthy ».
+9. **Admin** : `wisal-admin` → Deploy, puis **saisir les partenaires** (*CRM → Partenaires*). Contrôle : `psql -U wisal -d wisal -Atc "select name, rubrics from partners where active"`. La table n'existe qu'après l'étape 8 : impossible de les saisir plus tôt. Sans partenaire, le formulaire n'en propose aucun.
+10. **Site** : `wisal-front` → Deploy, tout de suite après.
+11. **Versions en service** : `bash ~/wisal-doctor.sh --seulement services,api` compare `/app/VERSION` à `versions.env`. *Vérifié* : fichier présent dans l'image de l'API et dans les Dockerfile du site et de l'admin. *Supposé* : pour l'API, que BuildKit fournisse le commit par `BUILDKIT_CONTEXT_KEEP_GIT_DIR` ; sinon le contrôle affiche « version inconnue », sans bloquer.
+12. ◇ **Anciens membres de structures** : `node dist/scripts/structures-reprise.js` (simulation, n'écrit rien). Lire `transferees` (annonces qui changeraient de titulaire) et `aDecider` (cas douteux, jamais modifiés). Si la liste est juste, relancer avec `--appliquer`, **une fois**. Puis admin → *Annonces à attribuer* pour les cas `aDecider`. Sans cette étape, des personnes parties gardent leurs accès. Demande l'API et le worker en service, qui retire les droits. *Vérifié* : simulation par défaut et relance sans effet, lues dans le code.
+13. ◇ **Dates inversées** (jour et mois) : relire dans l'admin les événements Campus, les codes promo et les ventes flash. Une date plausible ne peut pas être détectée par une requête.
+14. **Contrôle** : sondes vertes (§ 14.1), une demande avec accord d'un partenaire puis sa transmission, une invitation dans une structure, un paiement d'essai, une connexion. Puis `wisal-sauvegarde`.
+
+**Plus tard : migration 0061 (durcissement)**
+
+15. **Avant** de publier l'API qui la contient, sur l'API en service : `node dist/scripts/controle-durcissement.js` (lecture seule). `"total": 0` et code 0 : continuer. Sinon, la base refuserait la migration : corriger chaque ligne citée à la main, dans l'admin, puis relancer. *Vérifié* : le script est dans l'API de `main`. Si la 0061 fait partie de la première mise en ligne en production, base vide, ce contrôle est sans objet ; pour la recette, le faire d'abord.
+16. `preparer-api.sh` **s'arrêtera** sur la 0061 : elle ajoute des contraintes à des tables existantes et remplace un index. C'est normal (*vérifié* sur la version en cours d'écriture). Avec un total à 0, une sauvegarde fraîche et l'accord écrit dans sa PR, relancer avec `--migrations-verifiees`.
+
+**Revenir en arrière**
+
+- **Revenir au code précédent, pas à la base** : `preparer-api.sh --revenir`, ou `versions.sh retour` (§ 12), dans l'ordre site, admin, API. L'ancienne API fonctionne avec les migrations 0059 et 0060, qu'elle ignore. Remettre d'abord les conditions des sondes `worker` et `droits` n'est nécessaire que pour une API antérieure à la 0059, qui n'expose pas ces états.
+- **Ne plus jamais annuler la 0060 après l'ouverture** : `drizzle/rollback/0060_accords_invitations.down.sql` efface les preuves d'accord et de retrait des clients. Il ne sert qu'à annuler un essai avant l'ouverture, après une sauvegarde. Il refuse si une migration plus récente est appliquée ou si une annonce attend une décision. *Vérifié* : essayé sur une base vide.
+- **Restaurer une sauvegarde d'avant** (§ 13.4) efface aussi les accords donnés depuis : après l'ouverture, seulement pour une perte de données, et en l'écrivant dans le registre. Les clients concernés devront redonner leur accord.
 
 **Sonde du worker** : elle suit le témoin de progression `/tmp/worker-sante` quand l'image le contient, sinon l'ancienne règle (processus présent). Ce dépôt et `wisal-backend` peuvent donc être livrés dans n'importe quel ordre, et un retour vers une ancienne API ne demande aucun réglage.
 
@@ -881,11 +924,20 @@ L'appel ne transmet aucune donnée de Wisal. S'il échoue, la sauvegarde reste v
 | media | `https://media.wisal.ma/sante` (route fixe du serveur `statique`, réponse « ok ») | code 200, corps « ok », < 1,5 s, certificat > 10 jours |
 | api-interne | `http://api:4000/health/live` (réseau interne du Compose, sans Traefik) | code 200, < 1 s |
 | api-pret | `http://api:4000/health/ready` (réseau interne) : base (`select 1`), Redis (`PING`), retard de l'outbox OpenFGA | code 200, corps `status` = `ok`, < 2 s |
-| worker | même adresse, état `checks.worker` | différent de `ko` (alerte après 5 minutes) |
-| droits | même adresse, état `checks.outbox_echecs` | ni `a_traiter` ni `ko` (alerte après 5 minutes) |
+| worker | même adresse, état `checks.worker` | égal à `ok` (alerte après 5 minutes) |
+| droits | même adresse, état `checks.outbox_echecs` | égal à `ok` (alerte après 5 minutes) |
 | antivirus | port de ClamAV, `clamav:3310` | connexion acceptée (alerte après 10 minutes : ClamAV charge ses signatures pendant 5 minutes au démarrage) |
 
-**worker rouge** : le worker ne s'est pas déclaré actif depuis 3 minutes (e-mails, codes de connexion, tâches planifiées). Il se relance seul après 15 minutes de blocage ; sinon Logs puis *Restart* du service `worker`. **droits rouge** : un droit d'accès n'a pas pu être appliqué après plusieurs essais ; terminal du service `api` → `node dist/scripts/outbox.js lister`, puis `rejouer` ou `acquitter`. Un seul e-mail par incident, la sonde redevient verte une fois la liste traitée. **antivirus rouge** : tous les dépôts de documents sont refusés. Avec une API antérieure au 23/12/2026, qui n'expose pas les deux premiers états, ces sondes restent vertes : elles ne disent alors rien du worker. **À faire, noté le 23/12/2026** : une fois en ligne l'API qui expose ces deux états (lot B3), remplacer leurs conditions `!=` par `== ok` dans `config.yaml` et `tests/verifier-config.py`. La sonde `antivirus` vérifie que ClamAV accepte une connexion, pas qu'il analyse un fichier.
+**worker rouge** : le worker ne s'est pas déclaré actif depuis 3 minutes (e-mails, codes de connexion, tâches planifiées). Il se relance seul après 15 minutes de blocage ; sinon Logs puis *Restart* du service `worker`. **droits rouge** : un droit d'accès n'a pas pu être appliqué après plusieurs essais ; terminal du service `api` → `node dist/scripts/outbox.js lister`, puis `rejouer` ou `acquitter`. Un seul e-mail par incident, la sonde redevient verte une fois la liste traitée. **antivirus rouge** : tous les dépôts de documents sont refusés. Depuis le 24/12/2026, un état absent ou illisible compte comme une panne : avec une API antérieure à la migration 0059, ces deux sondes sont rouges en permanence.
+
+| Panne | Ce que répond l'API | Alerte |
+|---|---|---|
+| Worker arrêté ou bloqué | `worker: ko` au plus 3 minutes après, code 200 | **worker**, après 5 échecs ; puis **api-pret** si un droit attend depuis plus de 5 minutes |
+| Message d'outbox refusé (10 essais) | `outbox_echecs: a_traiter`, code 200 | **droits**, après 5 échecs |
+| OpenFGA coupé | aucun échec définitif : les messages attendent. Dès que le plus ancien a 5 minutes, `outbox: en_retard`, code 503 | **api-pret**, 3 échecs plus tard. Sans changement de droits en attente, rien à appliquer, donc pas d'alerte ici : `openfga` passe « unhealthy » dans Dokploy |
+| API arrêtée | pas de réponse | **api-interne**, **api-pret** ; **worker** et **droits** aussi après 5 minutes |
+
+**Redéploiement** : le worker s'annonce arrêté, puis attend que la nouvelle API soit saine et exécute une première tâche. Le seuil de 5 minutes couvre ce délai (1 à 2 minutes estimées, à mesurer). Une construction n'arrête rien : elle a lieu avant. La sonde `antivirus` vérifie que ClamAV accepte une connexion, pas qu'il analyse un fichier.
 
 Lecture : **api rouge et api-interne verte** = problème de Traefik, de DNS ou de certificat ; **les deux rouges** = l'API elle-même (Dokploy → Compose → *Logs* du service `api`). **api-pret rouge seule** (22/12/2026) : l'API répond mais une dépendance manque ; la sonde ne dit pas laquelle (réponse volontairement sans détail sensible) : `https://api.wisal.ma/health/ready` (navigateur, ou `wisal-doctor` qui cite les vérifications en échec) répond `{"status":"degraded","checks":{"database":"ok|ko","redis":"ok|ko","outbox":"ok|ko|en_retard"}}`. `outbox: en_retard` = un message de droits OpenFGA attend depuis plus de `HEALTH_OUTBOX_MAX_LAG_S` secondes (300 par défaut) : **worker arrêté** ou OpenFGA injoignable (Logs des services `worker` et `openfga`). Si Redis est en panne, l'API continue de servir la lecture publique (limites de tentatives suspendues et journalisées), mais refuse la connexion et les codes de vérification en 503 (décision du 22/12/2026, `wisal-backend/docs/00-decisions.md`). En recette, les mêmes sondes visent `test.`, `api-test.`, `admin-test.` et `media-test.wisal.ma` (adresses de `dokploy/recette/env.exemple`). Le seuil de 10 jours sur le certificat laisse le temps d'agir : Traefik renouvelle 30 jours avant l'échéance.
 
@@ -975,7 +1027,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 17. Contrôle de la place libre par la restauration (lu par PostgreSQL avec `df`). Restauration (§ 13.4) : la suite complète en **recette**, commandes `docker` comprises, avec la durée ; `wisal-restauration essai` en production ; droits du Storage Space pour la lecture par root (étape 5 : un partage NFS avec *root squash* peut refuser ; copier alors d'abord le dossier `wisal-restic` sur le serveur, avec l'utilisateur 1000).
 18. `preparer-api.sh` (§ 11.1) en recette : construction, migration, image gardée, `--revenir` ; lecture de `/etc/dokploy/compose/…` et de son `.env` par l'utilisateur `wisal` (sinon `sudo`) ; une migration volontairement fausse doit laisser l'ancienne API en ligne.
 19. Sonde du worker : `healthy` en moins de 2 minutes après un Deploy ; `docker exec … ls -l /tmp/worker-sante` montre une heure récente ; `docker stop` du worker dure moins de 35 s et finit sans arrêt forcé.
-20. Sondes `worker`, `droits` et `antivirus` vertes, et contrôle externe des sauvegardes (§ 13.9) au vert après la première nuit, puis en alerte si l'on suspend la sauvegarde un jour.
+20. Sondes `worker`, `droits` et `antivirus` vertes ; aucune alerte pendant un redéploiement complet (mesurer la durée où `worker` reste rouge, seuil 5 minutes) ; alerte reçue après `docker stop` du worker. Contrôle externe des sauvegardes (§ 13.9) au vert après la première nuit, puis en alerte si l'on suspend la sauvegarde un jour.
 21. Fusion d'urgence d'une PR par `--admin` avec la protection de `main` : à essayer une fois, à froid.
 
 ## 17. Recette (cocher avant la mise en ligne)
@@ -997,6 +1049,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 - [ ] Supervision : service `supervision` *healthy*, 9 sondes vertes (tableau de bord par tunnel SSH, § 14.2), `SUPERVISION_ALERT_EMAIL` renseignée et alerte de test reçue puis résolue (§ 16 n° 12)
 - [ ] **Obligatoire** : sonde externe du site et de l'API (hors du serveur, § 14.3), alerte de test reçue
 - [ ] **Obligatoire** : contrôle externe des sauvegardes (`BACKUP_PING_URL`, § 13.9), au vert
+- [ ] Liste d'exploitation du § 11.4 suivie jusqu'à l'étape 14 (partenaires saisis avant le site)
 - [ ] Restauration complète répétée en recette (§ 13.4), durée notée
 - [ ] Alerte disque
 - [ ] Déclaration CNDP (transfert vers l'Allemagne) ; numéros des récépissés CNDP ajoutés à la politique de confidentialité ; ICE et IF renseignés (Paramètres › Société et contact) ; relecture d'avocat (points prioritaires : `wisal-backend/docs/legal/NOTE-VALIDATION.md`)
