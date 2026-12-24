@@ -256,6 +256,14 @@ function Defauts-Racine {
   return $defauts
 }
 
+# Un dossier existant qui n'est pas une installation n'est jamais touché, quelle que soit la commande : « -Racine C:\R&D »
+# tapé sans guillemets arrive ici sous la forme C:\R, qui peut être le dossier de quelqu'un d'autre
+function Verifier-Occupation {
+  if (-not (Test-Path -LiteralPath $Racine)) { return }
+  $connu = @('kit.json', 'kit.verrou', 'essai-du-kit.txt', 'outils\node', 'outils\pgsql', 'depots\wisal-backend') | Where-Object { Test-Path -LiteralPath (Join-Path $Racine $_) }
+  if (-not $connu -and @(Get-ChildItem -LiteralPath $Racine -Force | Select-Object -First 1).Count) { Echec "$Racine existe déjà et contient autre chose que Wisal : rien n'y a été changé. Choisissez un dossier neuf, et mettez le chemin entre guillemets." }
+}
+
 function Verifier-Racine {
   $defauts = @(Defauts-Racine)
   if ($defauts.Count) { Echec "$($defauts -join "`n")`nRien n'a été installé. Dossier conseillé : wisal install -Racine C:\wisal" }
@@ -266,9 +274,7 @@ function Verifier-Racine {
     try { Chemin-Postgres $Racine | Out-Null; Ajouter-Chemins } catch { [IO.Directory]::Delete($Racine, $false); Echec "$($_.Exception.Message)`nRien n'a été installé." }
     return
   }
-  # Un dossier existant qui n'est pas une installation : « -Racine C:\R&D » tapé sans guillemets arrive ici sous la forme C:\R
-  $connu = @('kit.json', 'essai-du-kit.txt', 'outils', 'depots') | Where-Object { Test-Path -LiteralPath (Join-Path $Racine $_) }
-  if (-not $connu -and @(Get-ChildItem -LiteralPath $Racine -Force | Select-Object -First 1).Count) { Echec "$Racine existe déjà et contient autre chose que Wisal. Choisissez un dossier neuf." }
+  Verifier-Occupation
 }
 
 # Hors de votre dossier personnel, un dossier neuf hérite des droits du disque : les autres comptes du PC pourraient lire
@@ -319,6 +325,7 @@ function Sans-Reseau([scriptblock]$bloc) {
 }
 
 function Prendre-Verrou {
+  Verifier-Occupation
   Nouveau-Dossier $Racine
   Fermer-Racine            # avant d'y écrire quoi que ce soit
   try { $script:Verrou = New-Object IO.FileStream((Join-Path $Racine 'kit.verrou'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
@@ -813,6 +820,9 @@ function Installer-Dependances {
   Titre 'Dépendances npm (quelques minutes par dépôt)'
   foreach ($d in $DepotsWisal) {
     if (Dependances-A-Jour $d) { Ok "$d (déjà à jour)"; continue }
+    # npm vide node_modules avant de le remplir : si c'est un lien, on retire le lien, sinon npm viderait un autre dossier
+    $modules = Join-Path $Depots "$d\node_modules"
+    if ((Test-Path -LiteralPath $modules) -and ([IO.File]::GetAttributes($modules) -band [IO.FileAttributes]::ReparsePoint)) { Supprimer-Dossier $modules }
     Push-Location -LiteralPath (Join-Path $Depots $d)
     try { Natif { & node.exe (Join-Path $Outils 'node\node_modules\npm\bin\npm-cli.js') ci --no-audit --no-fund }; Verifier-Code "npm ci ($d)" } finally { Pop-Location }
     Ecrire-Texte (Join-Path $Depots "$d\node_modules\.wisal-verrou") @((Empreinte (Join-Path $Depots "$d\package-lock.json")))
@@ -1339,6 +1349,16 @@ function Lire-Sante {
   return ($ko -join ', ')
 }
 
+# Un poste chargé peut dépasser une fois le délai d'un service (OpenFGA : 3 s) : une erreur passagère ne doit pas annuler une
+# bonne restauration. Seule l'absence de réponse est réessayée ; une réponse fausse est refusée tout de suite.
+function Reessayer([scriptblock]$appel, [int]$secondes = 120) {
+  $montre = [Diagnostics.Stopwatch]::StartNew()
+  while ($true) {
+    try { return (& $appel) } catch { if ($montre.Elapsed.TotalSeconds -ge $secondes) { throw } }
+    Start-Sleep -Seconds 3
+  }
+}
+
 function Controler-Contenu([string]$dossierReference) {
   Attendre-Pret
   # Un droit : le magasin désigné par le .env accepte un droit présent dans la base restaurée
@@ -1347,7 +1367,7 @@ function Controler-Contenu([string]$dossierReference) {
   if ($ligne) {
     $t = $ligne -split '\|'
     $corps = @{ authorization_model_id = $e['OPENFGA_MODEL_ID']; tuple_key = @{ user = $t[3]; relation = $t[2]; object = "$($t[0]):$($t[1])" } } | ConvertTo-Json
-    $r = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$PortFga/stores/$($e['OPENFGA_STORE_ID'])/check" -ContentType 'application/json' -Body $corps -TimeoutSec 30
+    $r = Reessayer { Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$PortFga/stores/$($e['OPENFGA_STORE_ID'])/check" -ContentType 'application/json' -Body $corps -TimeoutSec 30 }
     if (-not $r.allowed) { Echec 'OpenFGA refuse un droit pourtant présent dans la sauvegarde.' }
     Ok 'droits OpenFGA vérifiés'
   }
@@ -1356,7 +1376,7 @@ function Controler-Contenu([string]$dossierReference) {
   if ($public) {
     $tmp = Join-Path $DossierPrepa 'fichier-controle'
     Nouveau-Dossier $DossierPrepa
-    Invoke-WebRequest -Uri "http://127.0.0.1:$PortApi/media/$($public -replace '\\', '/')" -OutFile $tmp -UseBasicParsing -TimeoutSec 30
+    Reessayer { Invoke-WebRequest -Uri "http://127.0.0.1:$PortApi/media/$($public -replace '\\', '/')" -OutFile $tmp -UseBasicParsing -TimeoutSec 30 }
     if ((Empreinte $tmp) -ne (Empreinte (Join-Path $dossierReference "storage\public\$public"))) { Echec "le fichier $public n'est pas servi à l'identique." }
     Ok 'fichiers vérifiés'
   }

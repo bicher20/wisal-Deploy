@@ -252,6 +252,8 @@ Etape 'suppression' {
   # pas, Windows rétablit le nom long : dossier à part, à côté de la racine du test.
   Verifier 'dossier d''essai sans espace' (-not $Pieges.Contains(' ')) $Pieges
   [void][IO.Directory]::CreateDirectory($Pieges)
+  $contenu = Join-Path $Pieges 'contenu'; [void][IO.Directory]::CreateDirectory("$contenu\outil-1.0"); Ecrire "$contenu\outil-1.0\programme.txt" 'x'
+  $archive = Join-Path $Pieges 'archive.zip'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($contenu, $archive)
   foreach ($nom in $NomsPieges) {
     $base = Join-Path $Pieges "sup$($NomsPieges.IndexOf($nom))"; $r = Join-Path $base $nom
     $voisin = Join-Path $base ([regex]::Match($nom, '^[^,;=&^%()! ''\[]+').Value); $cible = Join-Path $base 'cible'
@@ -264,7 +266,29 @@ Etape 'suppression' {
     [IO.Directory]::Move("$base\lien", "$x\lien")
     Dans-Le-Kit 'Supprimer-Dossier (Join-Path $Telech ''x-essai'')' $r
     Verifier "« $nom » : dossier supprimé (chemin long, lecture seule), voisin et cible du lien intacts" ($Code -eq 0 -and -not [IO.Directory]::Exists("\\?\$x") -and (Test-Path -LiteralPath "$voisin\temoin.txt") -and (Test-Path -LiteralPath "$cible\temoin.txt")) $Sortie
+    # La même extraction que l'installation des outils, deux fois : la seconde remplace la première
+    Dans-Le-Kit "Nouveau-Dossier `$Outils; foreach (`$i in 1, 2) { Copy-Item -LiteralPath '$archive' -Destination `"`$Telech\outil.zip`"; Extraire `"`$Telech\outil.zip`" `"`$Outils\outil`" }" $r
+    Verifier "« $nom » : outil extrait puis remplacé, voisin intact" ($Code -eq 0 -and (Test-Path -LiteralPath "$r\outils\outil\programme.txt") -and -not (Test-Path -LiteralPath "$r\telechargements\x-outil") -and (Lire "$voisin\temoin.txt") -eq 'intact') $Sortie
   }
+  # Toutes les commandes, tapées comme une personne, sur un dossier dont le nom est coupé ou étranger au kit
+  foreach ($nom in @('a,b', 'a;b', 'a=b', 'R&D')) {
+    $base = Join-Path $Pieges "cde$($NomsPieges.IndexOf($nom))"; $r = Join-Path $base $nom; $voisin = Join-Path $base $nom.Substring(0, 1)
+    foreach ($d in @($voisin, $r)) { [void][IO.Directory]::CreateDirectory($d); Ecrire "$d\temoin.txt" 'intact' }
+    $avant = (Get-Acl -LiteralPath $voisin).Sddl; $ErrorActionPreference = 'Continue'; $t = ''; $reussies = @()
+    foreach ($c in @('install'), @('start'), @('stop'), @('migrate'), @('seed'), @('backup'), @('restore', '-Fichier', 'x'), @('reset-demo', '-Complet'), @('mettre-a-jour'), @('revenir'), @('test', '-Backend')) {
+      $t += (& $Lanceur @c -Racine $r 2>&1 | ForEach-Object { "$_" }) -join "`n"
+      if ($LASTEXITCODE -eq 0) { $reussies += $c[0] }
+    }
+    $ErrorActionPreference = 'Stop'
+    $restes = @(foreach ($d in @($voisin, $r)) { Get-ChildItem -LiteralPath $d -Force | ForEach-Object { $_.Name } })
+    Verifier "« $nom » : onze commandes refusées, dossier et voisin inchangés, droits compris" ($reussies.Count -eq 0 -and ($restes -join ',') -eq 'temoin.txt,temoin.txt' -and (Get-Acl -LiteralPath $voisin).Sddl -eq $avant) ("réussies : $($reussies -join ', ') ; présents : $($restes -join ', ')`n$t")
+  }
+  # node_modules remplacé par un lien : npm ne doit pas vider la cible
+  $base = Join-Path $Pieges 'npm'; $r = Join-Path $base 'kit'; $c = Join-Path $base 'modules partagés'
+  foreach ($d in @($c, "$r\depots\wisal-backend")) { [void][IO.Directory]::CreateDirectory($d) }; Ecrire "$c\temoin.txt" 'intact'; Ecrire "$r\depots\wisal-backend\package-lock.json" '{}'
+  New-Item -ItemType Junction -Path "$r\depots\wisal-backend\node_modules" -Target $c | Out-Null
+  Dans-Le-Kit 'function node.exe { $script:modules = Test-Path -LiteralPath (Join-Path (Get-Location).Path ''node_modules''); throw "NPM modules=$script:modules" }; Installer-Dependances' $r
+  Verifier 'node_modules qui est un lien : retiré avant npm ci, cible intacte' ($Sortie -match 'NPM modules=False' -and (Test-Path -LiteralPath "$c\temoin.txt")) $Sortie
   # Hors de l'installation, l'installation elle-même, à travers une jonction : refusé
   $base = Join-Path $Pieges 'sup-garde'; $r = Join-Path $base 'kit'
   foreach ($d in @("$base\voisin", "$base\kit-2", "$r\donnees")) { [void][IO.Directory]::CreateDirectory($d); Ecrire "$d\temoin.txt" 'intact' }
@@ -352,6 +376,13 @@ Etape 'environnement' {
   $f = Join-Path $Essai 'essai.env'; Ecrire $f "A=1`nDATABASE_URL: postgresql://x@db.exemple.test/x`n"
   Dans-Le-Kit "Write-Host (Lire-Env '$($f -replace , '')').DATABASE_URL"
   Verifier '.env à la forme « CLE: valeur » : lu comme le fait dotenv' ($Sortie -match 'db\.exemple\.test') $Sortie
+}
+
+Etape 'reessai' {
+  Dans-Le-Kit '$script:n = 0; $r = Reessayer { $script:n++; if ($script:n -lt 3) { throw ''passagère'' }; ''bonne'' } 60; Write-Host "$r $script:n"'
+  Verifier 'erreur passagère du contrôle final : réessayée' ($Code -eq 0 -and $Sortie -match 'bonne 3') $Sortie
+  Dans-Le-Kit 'Reessayer { throw ''durable'' } 4'
+  Verifier 'erreur durable : signalée' ($Code -eq 1 -and $Sortie -match 'durable') $Sortie
 }
 
 Etape 'isolement' {
@@ -775,7 +806,8 @@ Etape 'migrations' {
 }
 
 Etape 'base-vide' {
-  Wisal start
+  # Sans site ni admin : ces commandes ne relancent que ce qui tournait
+  Wisal stop; Dans-Le-Kit "Demarrer-Service 'postgres'"
   Wisal backup
   $sauve = Derniere-Sauvegarde 'manuelle'; $comptes = Sql 'wisal_dev' 'SELECT count(*) FROM users'; $fichiers = Etat-Fichiers
   function Vider([string[]]$bases) { Wisal stop; Dans-Le-Kit "Demarrer-Service 'postgres'; foreach (`$b in '$($bases -join "','")') { Supprimer-Base `$b }" }
@@ -783,9 +815,10 @@ Etape 'base-vide' {
   Vider 'wisal_dev'; Dans-Le-Kit "Creer-Base 'wisal_dev'"
   Wisal backup
   Verifier 'base sans schéma : backup le dit' ($Code -eq 1 -and $Sortie -match 'base est vide') $Sortie
+  $brutes = @(Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '*-avant-restauration-brute').Count
   Wisal restore -Fichier $sauve -Oui
   Verifier 'base sans schéma : restore remet tout' (Est-Revenu) $Sortie
-  Verifier 'fichiers encore présents copiés avant d''être remplacés' (@(Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '*-avant-restauration-brute').Count -eq 1) $Sortie
+  Verifier 'fichiers encore présents copiés avant d''être remplacés' (@(Get-ChildItem -LiteralPath $Sauvegardes -Directory -Filter '*-avant-restauration-brute').Count -eq $brutes + 1) $Sortie
   Vider 'wisal_dev', 'openfga'
   Wisal restore -Fichier $sauve -Oui
   Verifier 'les deux bases absentes : restore remet tout' (Est-Revenu) $Sortie
