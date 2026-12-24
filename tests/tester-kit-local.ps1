@@ -732,6 +732,12 @@ Etape 'installation-coupee' {
   Dans-Le-Kit $essaiBase $r
   Verifier 'coupure pendant initdb : reprise seule, PostgreSQL démarre, aucun reste' ($Code -eq 0 -and $Sortie -match 'REPONSE=42' -and (Restes).Count -eq 0) "$Sortie`n$((Restes) -join ', ')"
 
+  # La même base, démarrée une fois mais où rien n'a été créé, puis abîmée : aucune fausse trace
+  [IO.File]::Delete("$base\pg_hba.conf")
+  Dans-Le-Kit $essaiBase $r
+  Verifier 'vraie base jamais utilisée, abîmée : refaite, l''ancienne mise de côté' ($Code -eq 0 -and $Sortie -match 'REPONSE=42' -and @((Restes) -match 'postgres\.incomplet').Count -eq 1) $Sortie
+  Get-ChildItem -LiteralPath (Join-Path $r 'donnees') -Directory | Where-Object { $_.Name -match 'incomplet' } | ForEach-Object { Retirer-Dossier $_.FullName }
+
   # Restes laissés à la place définitive par une version précédente du kit : mis de côté, jamais effacés
   $git = Join-Path $Outils 'git\cmd\git.exe'
   Retirer-Dossier $depot; [void][IO.Directory]::CreateDirectory("$depot\.git\objects"); Ecrire "$depot\.git\config" ''; Ecrire "$depot\.git\objects\temoin" 'x'
@@ -774,22 +780,40 @@ Etape 'dossier-servi' {
     'fichier ajouté, jamais enregistré' = @('wisal-front', { param($c) Ecrire "$c\src\nouveau.ts" 'x'; [IO.File]::Delete("$c\package.json") }, 'fichiers ajoutés')
     'node_modules présent' = @('wisal-front', { param($c) [void][IO.Directory]::CreateDirectory("$c\node_modules"); Ecrire "$c\node_modules\x" 'x'; [IO.File]::Delete("$c\package.json") }, 'node_modules')
     'travail remis de côté (stash)' = @('wisal-front', { param($c) Ecrire "$c\src\b.ts" "en cours`n"; G -C $c stash; [IO.File]::Delete("$c\package.json") }, 'commits faits sur ce PC')
+    'dépôt principal d''un worktree lié' = @('wisal-front', { param($c) G -C $c worktree add --quiet --detach (Join-Path $z 'lie'); [IO.File]::Delete("$c\package.json") }, 'git worktree')
+    'fichier modifié puis caché (skip-worktree)' = @('wisal-front', { param($c) G -C $c update-index --skip-worktree src/b.ts; Ecrire "$c\src\b.ts" "en cours`n"; [IO.File]::Delete("$c\package.json") }, 'ordre d''ignorer')
+    'fichier modifié puis caché (assume-unchanged)' = @('wisal-front', { param($c) G -C $c update-index --assume-unchanged src/b.ts; Ecrire "$c\src\b.ts" "en cours`n"; [IO.File]::Delete("$c\package.json") }, 'ordre d''ignorer')
+    'branche locale sans commit propre' = @('wisal-front', { param($c) G -C $c branch mon-idee; [IO.File]::Delete("$c\package.json") }, 'branches locales \(mon-idee\)')
     'sans liste de fichiers, un fichier changé' = @('wisal-front', { param($c) [IO.File]::Delete("$c\.git\index"); Ecrire "$c\src\b.ts" "en cours`n"; [IO.File]::Delete("$c\package.json") }, 'fichiers modifiés')
   }
+  # Outils vus par un chemin à apostrophe : la commande proposée doit rester valable
+  $outilsApostrophe = Join-Path $z "l'outil"; New-Item -ItemType Junction -Path $outilsApostrophe -Target $Outils | Out-Null
+  $prepare = "`$Outils = '$($outilsApostrophe -replace "'", "''")'; Ajouter-Chemins; "
   $n = 0
   foreach ($k in $cas.Keys) {
     $n++; $d, $abimer, $attendu = $cas[$k]; $r = Join-Path $z "cas$n"; $c = Join-Path $r "depots\$d"; [void][IO.Directory]::CreateDirectory("$r\depots"); Marquer $r
     G clone --quiet $origine $c; G -C $c config core.autocrlf false; & $abimer $c; $avant = Tout $c
-    Dans-Le-Kit "`$Outils = '$($Outils -replace "'", "''")'; Ajouter-Chemins; `$DepotsWisal = @('$d'); Cloner-Depots" $r
+    Dans-Le-Kit ($prepare + "`$DepotsWisal = @('$d'); Cloner-Depots") $r
     Verifier "$k : refus, rien de changé" ($Code -eq 1 -and $Sortie -match 'a pu servir' -and $Sortie -match $attendu -and (Tout $c) -eq $avant -and @(Get-ChildItem -LiteralPath "$r\depots" -Force).Count -eq 1) $Sortie
     Verifier "$k : ni « supprimer », ni « restore . »" ($Sortie -notmatch 'supprim|restore \.') $Sortie
+    Verifier "$k : aucun fichier présent dans la commande proposée" (@([regex]::Matches($Sortie, "'(src/[ab]\.ts)'") | Where-Object { Test-Path -LiteralPath (Join-Path $c $_.Groups[1].Value) }).Count -eq 0) $Sortie
     if ($n -eq 4) {
       # La commande proposée, tapée telle quelle : les fichiers absents reviennent, le travail en cours reste
       $commande = [regex]::Match($Sortie, '(?m)^\s+(& ''.+ restore --source=HEAD -- .+)$').Groups[1].Value.Trim()
-      if ($commande) { $ErrorActionPreference = 'Continue'; Invoke-Command -ScriptBlock ([scriptblock]::Create($commande)) 2>&1 | Out-Null; $ErrorActionPreference = 'Stop' }
+      if ($commande) { $ErrorActionPreference = 'Continue'; try { & ([scriptblock]::Create($commande)) 2>&1 | Out-Null } catch { $script:Sortie += "`n$_" } finally { $ErrorActionPreference = 'Stop' } }
       Verifier 'commande proposée : fichiers absents remis, fichier modifié intact' ((Test-Path -LiteralPath "$c\package.json") -and (Test-Path -LiteralPath "$c\src\l'été.ts") -and (Lire "$c\src\b.ts") -eq "en cours`n") $Sortie
     }
   }
+  # Clonage coupé pendant l'écriture d'un fichier : son début exact n'est pas une modification, un autre contenu en est une
+  $r = Join-Path $z 'moitie'; $c = Join-Path $r 'depots\wisal-front'; Marquer-Dossier $r; [void][IO.Directory]::CreateDirectory("$r\depots")
+  G clone --quiet $origine $c; [IO.File]::Delete("$c\.git\index"); [IO.File]::Delete("$c\package.json"); $entier = Lire "$c\src\b.ts"
+  foreach ($x in @($entier.Substring(0, 5), 0), @('', 0), @(($entier.Substring(0, 4) + 'X'), 1), @(($entier + 'suite'), 1)) {
+    Ecrire "$c\src\b.ts" $x[0]
+    Dans-Le-Kit ($prepare + 'Write-Host "TRACES=$(@(Traces-Depot (Join-Path $Depots ''wisal-front'')).Count)"') $r
+    Verifier "fichier contenant « $($x[0].Trim()) » : $(if ($x[1]) { 'modifié' } else { 'à moitié écrit, sans conséquence' })" ($Code -eq 0 -and $Sortie -match "TRACES=$($x[1])") $Sortie
+  }
+  Verifier 'contrôle qui peut durer : annoncé' ($Sortie -match 'contrôle du dossier') $Sortie
+
   # Base avec des données, un fichier manquant, sans témoin de l'ancien kit
   foreach ($avecEnv in $true, $false) {
     $n++; $r = Join-Path $z "cas$n"; $b = Join-Path $r 'donnees\postgres'; Marquer-Dossier $r
@@ -799,6 +823,13 @@ Etape 'dossier-servi' {
     $avant = Tout $b
     Dans-Le-Kit 'function Muet { throw ''INITDB LANCE'' }; Initialiser-Base' $r
     Verifier "base avec des données, pg_hba.conf manquant ($(if ($avecEnv) { 'avec' } else { 'sans' }) .env) : refus, rien de changé" ($Code -eq 1 -and $Sortie -match 'a pu servir' -and $Sortie -notmatch 'INITDB|supprim' -and (Tout $b) -eq $avant -and @(Get-ChildItem -LiteralPath "$r\donnees" -Force).Count -eq 1) $Sortie
+  }
+  foreach ($x in @('table créée dans « postgres »', 'base\5\16385', 'tables ajoutées'), @('tablespace', 'pg_tblspc\16390\PG_16', 'tablespace')) {
+    $n++; $r = Join-Path $z "cas$n"; $b = Join-Path $r 'donnees\postgres'; Marquer-Dossier $r
+    foreach ($y in 'base\1', 'base\5') { [void][IO.Directory]::CreateDirectory("$b\$y"); Ecrire "$b\$y\1259" 'x' }; Ecrire "$b\PG_VERSION" "16`n"
+    $f = Join-Path $b $x[1]; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($f)); Ecrire $f 'mes données'; $avant = Tout $b
+    Dans-Le-Kit 'function Muet { throw ''INITDB LANCE'' }; Initialiser-Base' $r
+    Verifier "base abîmée, $($x[0]) : refus, rien de changé" ($Code -eq 1 -and $Sortie -match 'a pu servir' -and $Sortie -match $x[2] -and (Tout $b) -eq $avant) $Sortie
   }
   Retirer-Dossier $z
 }

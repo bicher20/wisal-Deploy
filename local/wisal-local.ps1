@@ -843,17 +843,36 @@ function Mettre-De-Cote([string]$d, [string]$quoi, [string]$aVerifier) {
 }
 
 # « .git » existe dès la première seconde d'un clonage : il ne prouve rien. --git-dir évite de lire un dépôt parent.
-function Git-Depot([string]$chemin) { & git -c core.quotepath=false "--git-dir=$chemin\.git" "--work-tree=$chemin" $args 2>$null }
+function Git-Depot([string]$chemin) {
+  $plats = @($args | ForEach-Object { $_ })      # une liste donnée en argument : un argument par élément
+  & git -c core.quotepath=false "--git-dir=$chemin\.git" "--work-tree=$chemin" $plats 2>$null
+}
 function Depot-Lisible([string]$chemin) {
   Natif { Git-Depot $chemin rev-parse --quiet --verify 'HEAD^{commit}' | Out-Null }
   return $LASTEXITCODE -eq 0
 }
-function Fichiers-Absents([string]$chemin) { return @(Natif { Git-Depot $chemin diff --name-only --diff-filter=D HEAD } | Where-Object { $_ }) }
+# Cherchés sur le disque : si sa liste de fichiers manque, Git dirait absents des fichiers présents, et modifiés par la personne
+function Fichiers-Absents([string]$chemin) {
+  return @(Natif { Git-Depot $chemin ls-tree -r --name-only HEAD } | Where-Object { $_ -and -not [IO.File]::Exists((Join-Path $chemin $_.Replace('/', '\'))) })
+}
 function Depot-Complet([string]$chemin) {
   if (-not (Depot-Lisible $chemin)) { return $false }
   foreach ($f in 'package.json', 'package-lock.json') { if (-not (Test-Path -LiteralPath (Join-Path $chemin $f))) { return $false } }
   $attendus = @(Natif { Git-Depot $chemin ls-tree -r --name-only HEAD }).Count
   return $attendus -gt 0 -and (Fichiers-Absents $chemin).Count * 2 -lt $attendus
+}
+
+# Fichier à moitié écrit quand le clonage a été coupé : son contenu est le début exact de celui du dépôt, il n'apporte rien
+function Est-Debut-De([string]$f, [string]$dossierGit, [string]$objet) {
+  $i = New-Object Diagnostics.ProcessStartInfo (Join-Path $Outils 'git\cmd\git.exe'), "`"--git-dir=$dossierGit`" cat-file blob $objet"
+  $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardOutput = $true
+  $p = [Diagnostics.Process]::Start($i); $attendu = New-Object IO.MemoryStream
+  $p.StandardOutput.BaseStream.CopyTo($attendu); $p.WaitForExit()
+  if ($p.ExitCode -ne 0) { return $false }
+  $lu = [IO.File]::ReadAllBytes($f)
+  if ($lu.Length -ge $attendu.Length) { return $false }
+  $debut = New-Object byte[] $lu.Length; [Array]::Copy($attendu.ToArray(), $debut, $lu.Length)
+  return [Convert]::ToBase64String($debut) -ceq [Convert]::ToBase64String($lu)
 }
 
 # Tout ce qui montre qu'un dépôt a pu servir. Vide : c'est à coup sûr le reste d'un clonage coupé. Au moindre doute, une trace.
@@ -863,6 +882,8 @@ function Traces-Depot([string]$chemin) {
   foreach ($x in Get-ChildItem -LiteralPath $chemin -Force) {
     if (($x.Name -like '.env*' -and $x.Name -ne '.env.example') -or $x.Name -in 'storage', 'uploads', 'node_modules', '.next', 'comptes-demo.txt') { $traces += $x.Name }
   }
+  $lies = Join-Path $dossierGit 'worktrees'
+  if ((Test-Path -LiteralPath $lies) -and @(Get-ChildItem -LiteralPath $lies -Force | Select-Object -First 1).Count) { $traces += 'un autre dossier de travail lié à celui-ci (git worktree)' }
   if (-not (Depot-Lisible $chemin)) {
     # Clonage coupé au tout début : ni liste de fichiers, ni historique, ni branche, et rien à côté de .git
     $vecu = @('index', 'logs', 'packed-refs', 'ORIG_HEAD') | Where-Object { Test-Path -LiteralPath (Join-Path $dossierGit $_) }
@@ -874,22 +895,41 @@ function Traces-Depot([string]$chemin) {
   # Commits, remises de côté (stash) et anciennes positions absents du dépôt d'origine
   $locaux = "$(Natif { Git-Depot $chemin rev-list --count --all --reflog HEAD --not --remotes })".Trim()
   if ($LASTEXITCODE -ne 0 -or $locaux -ne '0') { $traces += 'des commits faits sur ce PC' }
+  # Un clonage ne crée qu'une branche, celle du dépôt d'origine
+  $principale = "$(Natif { Git-Depot $chemin symbolic-ref --short refs/remotes/origin/HEAD })".Trim() -replace '^origin/'
+  if (-not $principale) { $principale = 'main' }
+  $autres = @(Natif { Git-Depot $chemin for-each-ref '--format=%(refname)' } | Where-Object { $_ -and $_ -notmatch '^refs/(remotes|tags)/' -and $_ -cne "refs/heads/$principale" })
+  if ($autres.Count) { $traces += "des branches locales ($(($autres -replace '^refs/heads/' | Select-Object -First 3) -join ', '))" }
   if (Test-Path -LiteralPath (Join-Path $dossierGit 'index')) {
+    # Fichiers dont Git a reçu l'ordre de ne plus signaler les changements (skip-worktree : S ; assume-unchanged : minuscule)
+    if (@(Natif { Git-Depot $chemin ls-files -v } | Where-Object { $_ -cmatch '^[Sa-z] ' }).Count) { $traces += 'des fichiers modifiés que Git a reçu l''ordre d''ignorer' }
     $lignes = @(Natif { Git-Depot $chemin status --porcelain --untracked-files=all --ignored }); if ($LASTEXITCODE -ne 0) { $traces += 'un état Git illisible' }
     if (@($lignes | Where-Object { $_ -match '^\?\? ' }).Count) { $traces += 'des fichiers ajoutés' }
     if (@($lignes | Where-Object { $_ -match '^!! ' }).Count -and -not $traces.Count) { $traces += 'des fichiers créés par Wisal' }
     if (@($lignes | Where-Object { $_ -and $_ -notmatch '^(\?\?|!!| D) ' }).Count) { $traces += 'des fichiers modifiés' }
     return @($traces | Select-Object -Unique)
   }
-  # Pas de liste de fichiers : Git ne l'écrit qu'à la fin du clonage. Chaque fichier présent doit être celui du dépôt, ou vide.
+  # Pas de liste de fichiers : Git ne l'écrit qu'à la fin du clonage. Chaque fichier présent doit être celui du dépôt, ou son début.
   $prevus = @{}
   foreach ($l in @(Natif { Git-Depot $chemin ls-tree -r HEAD })) { if ($l -match '^\d+ blob ([0-9a-f]+)\t(.+)$') { $prevus[$Matches[2]] = $Matches[1] } }
+  Info "contrôle du dossier, fichier par fichier (une minute ou deux au plus)..."
+  $lot = @(); $longueur = 0; $lots = @()
   foreach ($f in [IO.Directory]::GetFiles($chemin, '*', 'AllDirectories')) {
     if ($f.StartsWith("$dossierGit\", [StringComparison]::OrdinalIgnoreCase)) { continue }
-    $nomGit = $f.Substring($chemin.Length + 1).Replace('\', '/')
-    if (-not $prevus.ContainsKey($nomGit)) { $traces += 'des fichiers ajoutés'; break }
-    if ((Get-Item -LiteralPath $f -Force).Length -eq 0) { continue }
-    if ("$(Natif { Git-Depot $chemin hash-object --no-filters -- $f })".Trim() -ne $prevus[$nomGit]) { $traces += 'des fichiers modifiés'; break }
+    if (-not $prevus.ContainsKey($f.Substring($chemin.Length + 1).Replace('\', '/'))) { $traces += 'des fichiers ajoutés'; return @($traces | Select-Object -Unique) }
+    # Plusieurs fichiers par appel de Git, sous la limite de longueur d'une commande Windows
+    if ($longueur + $f.Length -gt 20000) { $lots += , $lot; $lot = @(); $longueur = 0 }
+    $lot += $f; $longueur += $f.Length + 3
+  }
+  if ($lot.Count) { $lots += , $lot }
+  foreach ($lot in $lots) {
+    $lues = @(Natif { Git-Depot $chemin hash-object --no-filters -- $lot })
+    if ($lues.Count -ne $lot.Count) { $traces += 'des fichiers illisibles'; break }
+    for ($n = 0; $n -lt $lot.Count; $n++) {
+      $voulu = $prevus[$lot[$n].Substring($chemin.Length + 1).Replace('\', '/')]
+      if ("$($lues[$n])".Trim() -ne $voulu -and -not (Est-Debut-De $lot[$n] $dossierGit $voulu)) { $traces += 'des fichiers modifiés'; break }
+    }
+    if ($traces.Count) { break }
   }
   return @($traces | Select-Object -Unique)
 }
@@ -900,7 +940,7 @@ function Refuser-Depot([string]$chemin, [string]$d, [string[]]$traces) {
   $absents = @(Fichiers-Absents $chemin)
   $m += "`n  Manquent : $(($absents | Select-Object -First 10) -join ', ')"
   if ($absents.Count -gt 10) { Echec "$m et $($absents.Count - 10) autre(s). Copiez d'abord ce dossier ailleurs, puis prévenez l'équipe." }
-  Echec "$m`nPour remettre ces seuls fichiers, sans toucher au reste, dans PowerShell :`n  & '$(Join-Path $Outils 'git\cmd\git.exe')' -C '$($chemin -replace "'", "''")' restore --source=HEAD -- $(($absents | ForEach-Object { "'$($_ -replace "'", "''")'" }) -join ' ')"
+  Echec "$m`nPour remettre ces seuls fichiers, sans toucher au reste, dans PowerShell :`n  & '$((Join-Path $Outils 'git\cmd\git.exe') -replace "'", "''")' -C '$($chemin -replace "'", "''")' restore --source=HEAD -- $(($absents | ForEach-Object { "'$($_ -replace "'", "''")'" }) -join ' ')"
 }
 
 function Cloner-Depots {
@@ -929,6 +969,7 @@ function Cloner-Depots {
       # À côté, puis renommé : une coupure ne laisse qu'un dossier provisoire, effacé au lancement suivant
       $provisoire = Join-Path $Depots ".clonage-$d"
       Supprimer-Dossier $provisoire
+      Info "$d : téléchargement du code (une minute ou deux)..."
       Natif { & git $sansCompte clone --quiet -c core.autocrlf=false "https://github.com/$Proprietaire/$d.git" $provisoire }; Verifier-Code "git clone ($d)"
       if (-not (Depot-Complet $provisoire)) { Echec "le clonage de $d est incomplet. Relancez la commande." }
       if (Test-Path -LiteralPath $chemin) { [IO.Directory]::Delete($chemin, $false) }      # vide, contrôlé plus haut
@@ -1002,6 +1043,13 @@ function Traces-Base {
   $traces = @()
   $bases = Join-Path $PgDonnees 'base'
   if ((Test-Path -LiteralPath $bases) -and @(Get-ChildItem -LiteralPath $bases -Directory -Force | Where-Object { $_.Name -notmatch '^\d{1,9}$' -or [int]$_.Name -ge 16384 }).Count) { $traces += 'au moins une base de données créée par Wisal' }
+  # Tables créées dans les bases d'origine (« postgres »), et données rangées ailleurs (tablespace)
+  foreach ($n in '1', '4', '5') {
+    $b = Join-Path $bases $n
+    if ((Test-Path -LiteralPath $b) -and @(Get-ChildItem -LiteralPath $b -File -Force | Where-Object { $_.Name -match '^(\d{5,10})([._]|$)' -and [long]$Matches[1] -ge 16384 }).Count) { $traces += 'des tables ajoutées dans une base d''origine'; break }
+  }
+  $ailleurs = Join-Path $PgDonnees 'pg_tblspc'
+  if ((Test-Path -LiteralPath $ailleurs) -and @(Get-ChildItem -LiteralPath $ailleurs -Force | Select-Object -First 1).Count) { $traces += 'des données rangées dans un autre dossier (tablespace)' }
   if (@(@($Temoin, $TemoinDroits, $FichierCode) | Where-Object { Test-Path -LiteralPath $_ }).Count) { $traces += 'la trace d''un démarrage réussi' }
   if ((Test-Path -LiteralPath $EnvBack) -and (Lire-Env $EnvBack)['OPENFGA_STORE_ID']) { $traces += 'des droits déjà enregistrés (.env)' }
   return $traces
