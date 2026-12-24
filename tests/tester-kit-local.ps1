@@ -108,7 +108,8 @@ function Dans-Le-Kit([string]$code, [string]$autreRacine = $Racine) {
 function Sql([string]$base, [string]$sql) {
   # Nom court : psql écrit une erreur si son dossier est en arabe
   if (-not $script:PgBin) { $script:PgBin = (New-Object -ComObject Scripting.FileSystemObject).GetFolder((Join-Path $Outils 'pgsql\bin')).ShortPath }
-  $r = @(& "$script:PgBin\psql.exe" -X -w -h 127.0.0.1 -p $PortPg -U postgres -d $base -tAc $sql)
+  $avant = $ErrorActionPreference; $ErrorActionPreference = 'Continue'      # un simple « NOTICE » n'est pas une erreur
+  try { $r = @(& "$script:PgBin\psql.exe" -X -w -h 127.0.0.1 -p $PortPg -U postgres -d $base -tAc $sql) } finally { $ErrorActionPreference = $avant }
   if ($LASTEXITCODE -ne 0) { throw "psql : $sql" }
   return ($r -join "`n").Trim()
 }
