@@ -204,6 +204,8 @@ function Supprimer-Arbre([string]$d) {
     }
   }
   for ($i = $dossiers.Count - 1; $i -ge 0; $i--) { [IO.Directory]::Delete($dossiers[$i].FullName, $false) }
+  # Un antivirus peut tenir le dossier un instant : Windows ne l'efface vraiment qu'après
+  for ($i = 0; [IO.Directory]::Exists($base); $i++) { if ($i -ge 50) { throw "Windows n'a pas fini d'effacer $d" }; Start-Sleep -Milliseconds 100 }
 }
 
 function Supprimer-Dossier([string]$d) {

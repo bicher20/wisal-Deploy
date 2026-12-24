@@ -90,6 +90,12 @@ $Outils = Join-Path $Racine 'outils'; $Back = Join-Path $Racine 'depots\wisal-ba
 $Sauvegardes = Join-Path $Racine 'sauvegardes'; $Essai = Join-Path $Racine 'essai'
 $Pieges = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetDirectoryName($Racine))) "wisal-pieges-$PID"
 [void][IO.Directory]::CreateDirectory($Essai)
+# PowerShell écrit parfois son cache (Microsoft\Windows\PowerShell) dans le dossier courant quand le test déplace le profil
+$DossierAppelant = (Get-Location).Path
+if ($OutilsDe) { $OutilsDe = (Resolve-Path -LiteralPath $OutilsDe).ProviderPath }
+if ($ArchivesDe) { $ArchivesDe = (Resolve-Path -LiteralPath $ArchivesDe).ProviderPath }
+if ($ModulesDe) { $ModulesDe = @($ModulesDe | ForEach-Object { (Resolve-Path -LiteralPath $_).ProviderPath }) }
+Set-Location -LiteralPath $Essai
 
 # ---------------------------------------------------------------- aides
 function Wisal {
@@ -277,7 +283,8 @@ Etape 'suppression' {
     & "$env:SystemRoot\System32\cmd.exe" /d /c "mklink /J `"$base\lien`" `"$cible`"" | Out-Null
     [IO.Directory]::Move("$base\lien", "$x\lien")
     Dans-Le-Kit 'Supprimer-Dossier (Join-Path $Telech ''x-essai'')' $r
-    Verifier "« $nom » : dossier supprimé (chemin long, lecture seule), voisin et cible du lien intacts" ($Code -eq 0 -and -not [IO.Directory]::Exists("\\?\$x") -and (Test-Path -LiteralPath "$voisin\temoin.txt") -and (Test-Path -LiteralPath "$cible\temoin.txt")) $Sortie
+    $etat = "code $Code ; dossier encore là : $([IO.Directory]::Exists("\\?\$x")) ; voisin : $(Test-Path -LiteralPath "$voisin\temoin.txt") ; cible du lien : $(Test-Path -LiteralPath "$cible\temoin.txt")"
+    Verifier "« $nom » : dossier supprimé (chemin long, lecture seule), voisin et cible du lien intacts" ($Code -eq 0 -and -not [IO.Directory]::Exists("\\?\$x") -and (Test-Path -LiteralPath "$voisin\temoin.txt") -and (Test-Path -LiteralPath "$cible\temoin.txt")) "$etat`n$Sortie"
     # La même extraction que l'installation des outils, deux fois : la seconde remplace la première
     Dans-Le-Kit "Nouveau-Dossier `$Outils; foreach (`$i in 1, 2) { Copy-Item -LiteralPath '$archive' -Destination `"`$Telech\outil.zip`"; Extraire `"`$Telech\outil.zip`" `"`$Outils\outil`" }" $r
     Verifier "« $nom » : outil extrait puis remplacé, voisin intact" ($Code -eq 0 -and (Test-Path -LiteralPath "$r\outils\outil\programme.txt") -and -not (Test-Path -LiteralPath "$r\telechargements\x-outil") -and (Lire "$voisin\temoin.txt") -eq 'intact') $Sortie
@@ -688,6 +695,7 @@ Etape 'installation-coupee' {
   function Restes { return @(Get-ChildItem -LiteralPath (Join-Path $r 'depots'), (Join-Path $r 'donnees') -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'clonage|creation|incomplet' } | ForEach-Object { $_.Name }) }
   function Code-Entier { return (Test-Path -LiteralPath "$depot\package.json") -and @(& (Join-Path $Outils 'git\cmd\git.exe') -C $depot status --porcelain).Count -eq 0 }
 
+  try {
   $lieux = @("$r\depots\.clonage-wisal-backend", $depot)
   $moments = [ordered]@{
     'au début du clonage' = { @($lieux | Where-Object { Test-Path -LiteralPath "$_\.git" }).Count }
@@ -724,7 +732,11 @@ Etape 'installation-coupee' {
   [IO.File]::Delete("$r\donnees\exemples-charges.txt")
   Dans-Le-Kit $essaiBase $r
   Verifier 'base inachevée d''un ancien kit : reprise, reste mis de côté' ($Code -eq 0 -and $Sortie -match 'REPONSE=42' -and @((Restes) -match 'postgres\.incomplet').Count -eq 1) $Sortie
-  Retirer-Dossier $r
+  } finally {
+    # Même si un contrôle a échoué : aucun PostgreSQL de cet essai ne reste en marche
+    Dans-Le-Kit ($debut + 'Arreter-Services @(''postgres'')') $r
+    Retirer-Dossier $r
+  }
 }
 
 Etape 'installation' {
@@ -1142,6 +1154,7 @@ Etape 'mise-a-jour' {
 }
 }
 } finally {
+  Set-Location -LiteralPath $DossierAppelant
   # Arrêt par le kit, puis contrôle : seuls les processus de cette racine sont concernés
   if (Test-Path -LiteralPath (Join-Path $Racine 'depots')) { Wisal stop; Verifier 'arrêt final : plus rien ne tourne' (Rien-Ne-Tourne) $Sortie }
   if (-not $Garder) {
