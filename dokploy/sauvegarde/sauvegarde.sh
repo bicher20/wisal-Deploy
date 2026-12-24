@@ -22,7 +22,8 @@
 # Destinations (dépôts restic, chiffrés AES-256 + authentifiés, mot de passe BACKUP_RESTIC_PASSWORD) :
 #  - netcup Storage Space (NFS monté sur /externe, fichier témoin .wisal-externe) → /externe/wisal-restic ;
 #  - S3 compatible si BACKUP_S3_BUCKET est renseigné → s3:<endpoint>/<bucket>/<préfixe>-restic ;
-#  - aucune destination externe : dépôt de secours sur le serveur (/sauvegardes/depot-local), code 3 et alerte.
+#  - aucune destination externe : dépôt de secours sur le serveur (/sauvegardes/depot-local), code 3 et alerte ; refusé, code 1,
+#    si le disque du serveur est à 90 % ou plus : le remplir arrêterait PostgreSQL et le site.
 # Codes de sortie : 0 réussite complète ; 1 échec ; 3 sauvegarde locale seulement (AUCUNE destination externe).
 # Lancement manuel (Dokploy → service « sauvegarde » → Terminal) : wisal-sauvegarde [--verifier]
 set -Eeuo pipefail
@@ -174,7 +175,15 @@ if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
   export AWS_ACCESS_KEY_ID="$BACKUP_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$BACKUP_S3_SECRET_KEY" AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-}"
   DEPOTS+=("s3:${BACKUP_S3_ENDPOINT%/}/$BACKUP_S3_BUCKET/$PREFIXE-restic"); EXTERNES=$((EXTERNES + 1))
 fi
-[ "$EXTERNES" -eq 0 ] && DEPOTS+=("$RACINE/depot-local")
+if [ "$EXTERNES" -eq 0 ]; then
+  PCT_SERVEUR=$(occupation "$RACINE") || PCT_SERVEUR=""
+  if [ "${PCT_SERVEUR:-0}" -ge 90 ]; then
+    log "aucun stockage externe joignable et disque du serveur à $PCT_SERVEUR % : sauvegarde locale refusée (elle pourrait arrêter PostgreSQL)"
+    alerte "aucune sauvegarde cette nuit : aucun stockage externe joignable et disque du serveur à $PCT_SERVEUR %. Rétablir le Storage Space, ou libérer le disque (docs/09-deploiement.md, paragraphe 14.4)"
+    exit 1
+  fi
+  DEPOTS+=("$RACINE/depot-local")
+fi
 
 # Ouvre le dépôt, ou le crée s'il n'existe pas encore (jamais si le mot de passe est faux : code 12 de restic)
 ouvrir_depot() {
