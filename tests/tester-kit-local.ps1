@@ -29,6 +29,7 @@ $Script = Join-Path $Local 'wisal-local.ps1'
 $Lanceur = Join-Path $Local 'wisal.cmd'
 $Echecs = New-Object Collections.ArrayList
 $Reussis = 0
+$Jouees = New-Object Collections.ArrayList
 $Marque = 'essai-du-kit.txt'
 
 function Verifier([string]$quoi, [bool]$vrai, [string]$detail = '') {
@@ -38,7 +39,12 @@ function Verifier([string]$quoi, [bool]$vrai, [string]$detail = '') {
 function Etape([string]$nom, [scriptblock]$corps) {
   if (($Etapes -and $Etapes -notcontains $nom) -or $script:Abandon) { return }
   Write-Host ''; Write-Host "== $nom  ($(Get-Date -Format HH:mm:ss))" -ForegroundColor Cyan
-  try { & $corps } catch {
+  [void]$script:Jouees.Add($nom); $avant = $script:Reussis + $Echecs.Count
+  try {
+    & $corps
+    # Une étape qui n'a rien contrôlé ne doit pas passer pour réussie si elle a été demandée
+    if ($Etapes -and $script:Reussis + $Echecs.Count -eq $avant) { Verifier "$nom : au moins un contrôle joué" $false }
+  } catch {
     Verifier "$nom : étape menée à son terme" $false "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
     # Sans installation, la suite n'afficherait que des échecs sans cause propre
     if (@('preparation', 'installation') -contains $nom) { $script:Abandon = $true; Write-Host '  Étapes suivantes abandonnées.' -ForegroundColor Yellow }
@@ -135,6 +141,8 @@ function Tuer-Du-Test([int]$n) {
 }
 function Lire([string]$f) { return [IO.File]::ReadAllText($f) }
 function Ecrire([string]$f, [string]$t) { [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))) }
+# Mots de passe inventés par le test : tests\journaux-kit-local.ps1 les retire des journaux, et la CI de son affichage
+function Garder-Secret([string]$x) { [IO.File]::AppendAllText((Join-Path $Essai 'secrets-essai.txt'), "$x`r`n"); if ($env:GITHUB_ACTIONS -eq 'true') { Write-Host "::add-mask::$x" } }
 function Derniere-Sauvegarde([string]$motif) { return @(Get-ChildItem -LiteralPath $Sauvegardes -Directory | Where-Object { $_.Name -like "*-$motif" } | Sort-Object Name)[-1].Name }
 # Même suppression que le kit : la fonction est lue dans wisal-local.ps1
 $arbreKit = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
@@ -419,6 +427,68 @@ Etape 'revenir-refuse' {
   Verifier 'services impossibles à relancer : nommés, avec la commande' ($Code -eq 1 -and $Sortie -match 'Arrêté\(s\) : API, Worker\. Pour relancer : wisal start') $Sortie
 }
 
+# Envoie des réponses à « wisal admin » comme le ferait un clavier : exactement ces octets, rien avant
+function Repondre-Admin([string]$fichier, [string[]]$options, [string[]]$reponses, [int]$page = 65001, [byte[]]$avant = @()) {
+  $sortie = Join-Path $Essai 'admin.txt'
+  $i = New-Object Diagnostics.ProcessStartInfo 'cmd.exe'
+  $i.Arguments = "/d /s /c `"chcp $page >nul & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fichier`" $($options -join ' ') -Racine `"$Racine`" > `"$sortie`" 2>&1`""
+  $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true
+  # Avec une console en 65001, .NET écrit de lui-même une marque d'encodage (EF BB BF) avant la première réponse
+  $codage = [Console]::InputEncoding
+  try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false); $p = [Diagnostics.Process]::Start($i) } finally { [Console]::InputEncoding = $codage }
+  $octets = $avant + [Text.Encoding]::GetEncoding($page).GetBytes(($reponses -join "`r`n") + "`r`n")
+  $p.StandardInput.BaseStream.Write($octets, 0, $octets.Length); $p.StandardInput.BaseStream.Flush(); $p.StandardInput.Close()
+  if (-not $p.WaitForExit(600000)) { & taskkill.exe /PID $p.Id /T /F | Out-Null; $p.WaitForExit() }
+  $script:Code = $p.ExitCode; $script:Sortie = Lire $sortie
+  [IO.File]::AppendAllText((Join-Path $Essai 'sorties.log'), "`n##### wisal admin (code $script:Code)`n$script:Sortie`r`n")
+}
+
+# Saisies de « wisal admin » avec un faux script de création : ni base ni serveur
+Etape 'admin-saisie' {
+  $node = Get-Command node.exe -ErrorAction SilentlyContinue
+  if (-not $node) { Write-Host '  NON ESSAYÉ : pas de Node.js sur ce PC' -ForegroundColor Yellow; return }
+  $faux = Join-Path $Essai 'saisie'; $b = Join-Path $faux 'depots\wisal-backend'
+  foreach ($d in "$b\scripts", "$b\node_modules\tsx", "$faux\outils\node") { [void][IO.Directory]::CreateDirectory($d) }
+  Copy-Item -LiteralPath $node.Source -Destination "$faux\outils\node\node.exe"
+  Ecrire "$b\package.json" '{"type":"module","scripts":{"admin:create":"tsx scripts/faux.mjs"}}'
+  Ecrire "$b\node_modules\tsx\package.json" '{"name":"tsx","type":"module","exports":"./i.mjs"}'; Ecrire "$b\node_modules\tsx\i.mjs" ''
+  Ecrire "$b\scripts\faux.mjs" @'
+import { createInterface } from 'node:readline/promises';
+import { appendFileSync } from 'node:fs';
+const v = (n) => process.argv[process.argv.indexOf('--' + n) + 1];
+const refus = (m) => { const e = new Error(JSON.stringify([{ code: 'custom', path: [], message: m }], null, 2)); e.name = 'ZodError'; throw e; };
+if (v('email').startsWith('refusee')) refus('Adresse email invalide.');
+if (v('email').startsWith('panne')) throw new Error('base injoignable');
+const rl = createInterface({ input: process.stdin, output: process.stdout });
+const mdp = await rl.question('Mot de passe (10 caractères min.) : '); rl.close();
+appendFileSync('recu.txt', JSON.stringify([v('email'), v('first'), v('last'), v('phone'), mdp]) + '\n');
+'@
+  $source = Lire $Script; $coupe = $source.IndexOf('# ------------------------------------------------------------------------------------------------ Actions')
+  $f = Join-Path $Essai 'saisie.ps1'
+  [IO.File]::WriteAllText($f, $source.Substring(0, $coupe) + "`n[Console]::OutputEncoding = New-Object Text.UTF8Encoding(`$false)`n`$Racine = '$($faux -replace '''', '''''')'; `$Outils = `"`$Racine\outils`"; `$DepotBack = `"`$Racine\depots\wisal-backend`"`nfunction Attendre-Outbox { }`ntry { Nettoyer-Environnement; Ajouter-Chemins; Creer-Admin } catch { Write-Host `"ERREUR : `$(`$_.Exception.Message)`"; exit 1 }`nexit 0`n", (New-Object Text.UTF8Encoding($true)))
+  $ficRecu = "$b\recu.txt"; $mdp = 'Mdp-secret-2026'
+  function Saisir([string[]]$reponses, [int]$page = 65001, [byte[]]$avant = @()) { if (Test-Path -LiteralPath $ficRecu) { [IO.File]::Delete($ficRecu) }; Repondre-Admin $f @('admin') $reponses $page $avant; $script:Recu = ''; if (Test-Path -LiteralPath $ficRecu) { $script:Recu = (Lire $ficRecu).Trim() } }
+  function Propre { return $Sortie -notmatch 'ZodError|node:internal|(?m)^\s+at ' -and -not $Sortie.Contains($mdp) }
+
+  foreach ($page in 65001, 850) {
+    Saisir @('sara@essai.test', 'Zoé', "O'Brien \", '0612345678', $mdp, $mdp) $page
+    Verifier "console en $page : réponses reçues à l'octet près" ($Code -eq 0 -and $Recu -ceq "[`"sara@essai.test`",`"Zoé`",`"O'Brien \\`",`"0612345678`",`"$mdp`"]" -and (Propre)) "$Recu`n$Sortie"
+    Saisir @('sara@essai.test', 'Zoé', 'Alaoui', '0612345678', $mdp, $mdp) $page ([byte[]](0xEF, 0xBB, 0xBF))
+    Verifier "console en $page : marque d'encodage retirée" ($Code -eq 0 -and $Recu -match '^\["sara@essai\.test"') "$Recu`n$Sortie"
+  }
+  Saisir @('pas une adresse', '  Sara@Essai.TEST  ', '', 'Sara', 'Le "Grand"', '12', '+212 6 12 34 56 78', 'court', 'sanschiffreici', $mdp, $mdp)
+  Verifier 'une faute par question : dite en français, question reposée' ($Code -eq 0 -and $Recu -match '^\["sara@essai\.test","Sara","Le \\"Grand\\""' -and $Sortie -match 'adresse e-mail invalide' -and $Sortie -match 'réponse vide' -and $Sortie -match 'numéro marocain invalide' -and $Sortie -match 'au moins 10 caractères' -and $Sortie -match 'une lettre et un chiffre' -and (Propre)) "$Recu`n$Sortie"
+  $bonnes = @('sara@essai.test', 'Sara', 'Alaoui', '0612345678')
+  foreach ($c in @(@('adresse', @('a', 'b', 'c')), @('téléphone', @('sara@essai.test', 'Sara', 'Alaoui', '1', '2', '3')), @('mot de passe', ($bonnes + @('court', 'court', 'court'))), @('confirmation', ($bonnes + @($mdp, 'x', $mdp, 'y', $mdp, 'z'))), @('aucune réponse', @('')))) {
+    Saisir $c[1]
+    Verifier "$($c[0]) refusée trois fois : arrêt propre, aucun compte" ($Code -eq 1 -and $Sortie -match 'trois réponses refusées : aucun compte' -and -not $Recu -and (Propre)) "$Recu`n$Sortie"
+  }
+  Saisir @('refusee@essai.test', 'Sara', 'Alaoui', '0612345678', $mdp, $mdp, 'sara@essai.test')
+  Verifier 'adresse refusée par l''API : sa phrase, et cette seule question reposée' ($Code -eq 0 -and $Sortie -match 'refusé par l''API : Adresse email invalide' -and $Recu -match '^\["sara@' -and (Propre)) "$Recu`n$Sortie"
+  Saisir @('panne@essai.test', 'Sara', 'Alaoui', '0612345678', $mdp, $mdp)
+  Verifier 'autre erreur : une ligne, sans pile' ($Code -eq 1 -and $Sortie -match 'base injoignable' -and (Propre)) $Sortie
+}
+
 Etape 'copies' {
   $r = Join-Path $Essai 'copies'; $z = Join-Path $r 'sauvegardes'
   function Copie([string]$nom, [int]$mo, [bool]$complete) { $d = Join-Path $z $nom; [void][IO.Directory]::CreateDirectory("$d\storage"); $f = [IO.File]::Create("$d\storage\f"); $f.SetLength($mo * 1MB); $f.Dispose(); if ($complete) { Ecrire "$d\manifeste.json" '{"format":1}' } }
@@ -494,6 +564,10 @@ Etape 'isolement' {
     $r = Join-Path $Essai "ports$x"
     $t = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Racine $r -DecalagePorts $x -Etapes statique 2>&1 | ForEach-Object { "$_" }) -join "`n"
     Verifier "-DecalagePorts $x : refusé, rien créé" ($LASTEXITCODE -eq 2 -and $t -match 'Refusé' -and -not (Test-Path -LiteralPath $r)) $t
+  }
+  foreach ($x in @(@('admin', 1, 'non jouée'), @('nimporte', 2, 'inconnue'), @('statique,nimporte', 2, 'inconnue'))) {
+    $t = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Rapide -Etapes $x[0] 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    Verifier "-Rapide -Etapes $($x[0]) : échec, jamais un vert sans contrôle" ($LASTEXITCODE -eq $x[1] -and $t -match $x[2] -and $t -notmatch 'KIT_LOCAL_TEST_OK') $t
   }
   $r = Join-Path $Essai 'avec-lien'; $c = Join-Path $Essai 'cible-lien'; foreach ($d in $r, $c) { [void][IO.Directory]::CreateDirectory($d) }
   Ecrire (Join-Path $r $Marque) 'x'; New-Item -ItemType Junction -Path "$r\outils" -Target $c | Out-Null
@@ -593,6 +667,66 @@ process.exit(manque.length ? 1 : 0);
   }
 }
 
+# Coupures réelles, comme une fenêtre fermée : le programme est arrêté en plein travail, puis la commande est relancée.
+# Dossier à part, avec les outils déjà installés ; un seul dépôt.
+Etape 'installation-coupee' {
+  $r = Join-Path $Essai 'coupee'; [void][IO.Directory]::CreateDirectory($r); Marquer $r
+  $depot = Join-Path $r 'depots\wisal-backend'; $base = Join-Path $r 'donnees\postgres'
+  $debut = "`$Outils = '$($Outils -replace "'", "''")'; Ajouter-Chemins; `$DepotsWisal = @('wisal-backend'); foreach (`$d in `$Journaux, `$Donnees) { Nouveau-Dossier `$d }; "
+  function Couper([string]$commande, [scriptblock]$moment) {
+    # Même préparation que Dans-Le-Kit, puis arrêt de tout l'arbre au moment voulu
+    Dans-Le-Kit 'exit 0' $r
+    $f = Join-Path $Essai 'coupe.ps1'; [IO.File]::WriteAllText($f, (Lire (Join-Path $Essai 'dans-le-kit.ps1')).Replace("Ajouter-Chemins`nexit 0`n", "Ajouter-Chemins`n$debut$commande`n"), (New-Object Text.UTF8Encoding($true)))
+    $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$f`"", '-Racine', "`"$r`"", '-DecalagePorts', $DecalagePorts -WindowStyle Hidden -PassThru
+    $montre = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.HasExited -and $montre.Elapsed.TotalMinutes -lt 5 -and -not (& $moment)) { Start-Sleep -Milliseconds 5 }
+    $enCours = -not $p.HasExited
+    if ($enCours) { $ErrorActionPreference = 'Continue'; & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null; $ErrorActionPreference = 'Stop' }
+    Start-Sleep -Seconds 2
+    return $enCours
+  }
+  function Restes { return @(Get-ChildItem -LiteralPath (Join-Path $r 'depots'), (Join-Path $r 'donnees') -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'clonage|creation|incomplet' } | ForEach-Object { $_.Name }) }
+  function Code-Entier { return (Test-Path -LiteralPath "$depot\package.json") -and @(& (Join-Path $Outils 'git\cmd\git.exe') -C $depot status --porcelain).Count -eq 0 }
+
+  $lieux = @("$r\depots\.clonage-wisal-backend", $depot)
+  $moments = [ordered]@{
+    'au début du clonage' = { @($lieux | Where-Object { Test-Path -LiteralPath "$_\.git" }).Count }
+    'pendant l''écriture des fichiers' = { @($lieux | Where-Object { [IO.Directory]::Exists("$_\src") -or [IO.Directory]::Exists("$_\drizzle") }).Count }
+  }
+  foreach ($m in $moments.Keys) {
+    Retirer-Dossier $depot
+    $coupe = Couper 'Cloner-Depots' $moments[$m]
+    Verifier "coupure $m : le clonage était en cours" ($coupe -and -not (Code-Entier)) ''
+    Dans-Le-Kit ($debut + 'Cloner-Depots') $r
+    Verifier "coupure $m : repris seul, code entier, aucun reste" ($Code -eq 0 -and (Code-Entier) -and (Restes).Count -eq 0) "$Sortie`n$((Restes) -join ', ')"
+  }
+  $coupe = Couper 'Initialiser-Base' { @("$base.creation", $base | Where-Object { [IO.File]::Exists("$_\PG_VERSION") }).Count }
+  Verifier 'coupure pendant initdb : la création était en cours' ($coupe -and -not (Test-Path -LiteralPath "$base\base\5\PG_VERSION")) ''
+  $essaiBase = $debut + 'Initialiser-Base; Demarrer-Service ''postgres''; Write-Host "REPONSE=$(Valeur ''postgres'' ''SELECT 40 + 2'')"; Arreter-Services @(''postgres'')'
+  Dans-Le-Kit $essaiBase $r
+  Verifier 'coupure pendant initdb : reprise seule, PostgreSQL démarre, aucun reste' ($Code -eq 0 -and $Sortie -match 'REPONSE=42' -and (Restes).Count -eq 0) "$Sortie`n$((Restes) -join ', ')"
+
+  # Restes laissés à la place définitive par une version précédente du kit : mis de côté, jamais effacés
+  $git = Join-Path $Outils 'git\cmd\git.exe'
+  Retirer-Dossier $depot; [void][IO.Directory]::CreateDirectory("$depot\.git\objects"); Ecrire "$depot\.git\config" ''; Ecrire "$depot\temoin.txt" 'x'
+  Dans-Le-Kit ($debut + 'Cloner-Depots') $r
+  Verifier 'dépôt illisible d''un ancien kit : repris, reste mis de côté' ($Code -eq 0 -and (Code-Entier) -and @(Get-ChildItem -Path (Join-Path $r 'depots\wisal-backend.incomplet-*\temoin.txt')).Count -eq 1) $Sortie
+  $vide = Join-Path $r 'depots\sans-fichiers'; & $git -c core.autocrlf=false clone --quiet --no-checkout $depot $vide; & $git -C $vide remote set-url origin 'https://github.com/bicher20/wisal-backend.git'
+  Retirer-Dossier $depot; [IO.Directory]::Move($vide, $depot)
+  Dans-Le-Kit ($debut + 'Cloner-Depots') $r
+  Verifier 'dépôt sans aucun fichier d''un ancien kit : repris' ($Code -eq 0 -and (Code-Entier)) $Sortie
+  Ecrire "$depot\.env" 'A=1'; [IO.File]::Delete("$depot\package.json")
+  Dans-Le-Kit ($debut + 'Cloner-Depots') $r
+  Verifier 'dépôt déjà utilisé et incomplet : jamais « OK », commande donnée, .env gardé' ($Code -eq 1 -and $Sortie -notmatch 'OK  wisal-backend' -and $Sortie -match 'restore \.' -and (Test-Path -LiteralPath "$depot\.env")) $Sortie
+  Retirer-Dossier $base; [void][IO.Directory]::CreateDirectory("$base\base\1"); Ecrire "$base\PG_VERSION" "16`n"; Ecrire "$r\donnees\exemples-charges.txt" 'x'
+  Dans-Le-Kit $essaiBase $r
+  Verifier 'base qui a servi et abîmée : refus, rien de changé' ($Code -eq 1 -and $Sortie -match 'base de données est abîmée' -and $Sortie -notmatch 'OK  base PostgreSQL' -and (Test-Path -LiteralPath "$base\PG_VERSION")) $Sortie
+  [IO.File]::Delete("$r\donnees\exemples-charges.txt")
+  Dans-Le-Kit $essaiBase $r
+  Verifier 'base inachevée d''un ancien kit : reprise, reste mis de côté' ($Code -eq 0 -and $Sortie -match 'REPONSE=42' -and @((Restes) -match 'postgres\.incomplet').Count -eq 1) $Sortie
+  Retirer-Dossier $r
+}
+
 Etape 'installation' {
   Exiger-Modules
   Wisal install -Oui
@@ -619,6 +753,7 @@ Etape 'codes' {
   $s = New-Object Microsoft.PowerShell.Commands.WebRequestSession
   $api = "http://localhost:$PortApi/api/auth"
   $jeton = (Invoke-RestMethod -Uri "$api/csrf" -WebSession $s).csrfToken
+  Garder-Secret 'Essai-kit-2026-long'
   $json = '{"email":"codes@essai.test","password":"Essai-kit-2026-long","firstName":"Essai","lastName":"Codes","phone":"0612345678","accountType":"owner","acceptTerms":true}'
   Invoke-RestMethod -Method Post -Uri "$api/register" -WebSession $s -Headers @{ 'X-CSRF-Token' = $jeton } -ContentType 'application/json' -Body $json | Out-Null
   $lu = ''
@@ -637,37 +772,19 @@ Etape 'codes' {
   Tuer $p.Id
 }
 
-# Répond aux questions de « wisal admin » comme une personne : le mot de passe n'est envoyé qu'une fois demandé
-function Repondre-Admin([string]$fichier, [string[]]$options, [string[]]$reponses, [string]$motDePasse) {
-  $sortie = Join-Path $Essai 'admin.txt'
-  $i = New-Object Diagnostics.ProcessStartInfo 'cmd.exe'
-  $i.Arguments = "/d /s /c `"powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fichier`" $($options -join ' ') -Racine `"$Racine`" > `"$sortie`" 2>&1`""
-  $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true
-  $p = [Diagnostics.Process]::Start($i)
-  $clavier = New-Object IO.StreamWriter($p.StandardInput.BaseStream, (New-Object Text.UTF8Encoding($false)))
-  $clavier.Write(($reponses -join "`r`n") + "`r`n"); $clavier.Flush()
-  function Lue { $f = New-Object IO.FileStream($sortie, 'Open', 'Read', 'ReadWrite'); $l = New-Object IO.StreamReader($f); try { $l.ReadToEnd() } finally { $l.Dispose() } }
-  $montre = [Diagnostics.Stopwatch]::StartNew(); $demande = $false
-  while (-not $p.HasExited -and $montre.Elapsed.TotalMinutes -lt 10) {
-    if ((Test-Path -LiteralPath $sortie) -and (Lue) -match 'Mot de passe') { $demande = $true; break }
-    Start-Sleep -Milliseconds 500
-  }
-  if ($demande) { $clavier.Write("$motDePasse`r`n"); $clavier.Flush() }
-  $clavier.Dispose()
-  if (-not $p.WaitForExit(600000)) { & taskkill.exe /PID $p.Id /T /F | Out-Null }
-  $script:Code = $p.ExitCode; $script:Sortie = Lue
-  [IO.File]::AppendAllText((Join-Path $Essai 'sorties.log'), "`n##### wisal admin (code $script:Code)`n$script:Sortie`r`n")
-  return $demande
-}
-
 Etape 'admin' {
   $mail = "admin$(Get-Random -Maximum 99999)@essai.test"; $mdp = "Essai-admin-$(Get-Random -Minimum 100000)"
-  $demande = Repondre-Admin $Script @('admin') @($mail, 'Aicha', "O'Brien et Fils", '0612345678') $mdp
-  Verifier 'admin : les questions sont posées, compte créé' ($demande -and $Code -eq 0 -and $Sortie -match 'compte créé') $Sortie
+  Garder-Secret $mdp
+  # Une faute à chaque question, puis la bonne réponse
+  Repondre-Admin $Script @('admin') @('pas une adresse', "  $mail ", 'Aicha', '', "O'Brien et Fils", '12', '06 12 34 56 78', 'court', $mdp, 'autre', $mdp, $mdp)
+  Verifier 'admin : fautes signalées, questions reposées, compte créé' ($Code -eq 0 -and $Sortie -match 'compte créé' -and $Sortie -match 'adresse e-mail invalide' -and $Sortie -match 'numéro marocain invalide' -and $Sortie -match 'au moins 10 caractères' -and $Sortie -match 'saisies sont différentes') $Sortie
   Verifier 'admin : mot de passe jamais affiché' (-not $Sortie.Contains($mdp)) ''
   Wisal start
-  Verifier 'admin : compte de l''équipe, super admin, nom entier' ((Sql 'wisal_dev' "SELECT u.kind || '|' || u.last_name || '|' || g.relation FROM users u JOIN staff_grants g ON g.user_id = u.id WHERE u.email = '$mail'") -eq "staff|O'Brien et Fils|super_admin")
+  Verifier 'admin : compte de l''équipe, super admin, nom entier' ((Sql 'wisal_dev' "SELECT u.kind || '|' || u.last_name || '|' || u.phone || '|' || g.relation FROM users u JOIN staff_grants g ON g.user_id = u.id WHERE u.email = '$mail'") -eq "staff|O'Brien et Fils|+212612345678|super_admin")
   Verifier 'admin : droit présent dans OpenFGA' ([int](Sql 'openfga' "SELECT count(*) FROM tuple WHERE relation = 'super_admin' AND object_type = 'platform'") -ge 1)
+  # Le mot de passe enregistré est exactement celui tapé, sans marque ni signe en plus
+  $verif = "import { eq } from 'drizzle-orm'; import { db, pool } from './src/db/client.js'; import { users } from './src/db/schema.js'; import { verifyPassword } from './src/modules/auth/password.js'; const [u] = await db.select().from(users).where(eq(users.email, '$mail')); console.log('MDP=' + await verifyPassword(u!.passwordHash, 'VERIF')); await pool.end(); process.exit(0);"
+  Verifier 'admin : mot de passe enregistré à l''octet près' ((Node-Back $verif.Replace('VERIF', $mdp)) -match 'MDP=true')
 }
 
 # ================================================================ 3. pannes
@@ -1033,6 +1150,9 @@ Etape 'mise-a-jour' {
   }
 }
 
+# Demandée, connue, mais jamais atteinte : par exemple une étape d'installation avec -Rapide
+foreach ($e in @($Etapes | Where-Object { $_ -and $Jouees -notcontains $_ })) { Verifier "$e : étape demandée mais non jouée" $false }
+if (-not $Etapes -and $Jouees.Count -eq 0) { Verifier 'au moins une étape jouée' $false }
 Write-Host ''
 if ($Echecs.Count) { Write-Host "$Reussis contrôles réussis, $($Echecs.Count) en échec :" -ForegroundColor Red; $Echecs | ForEach-Object { Write-Host "  - $_" }; exit 1 }
 Write-Host "KIT_LOCAL_TEST_OK ($Reussis contrôles)" -ForegroundColor Green

@@ -33,6 +33,11 @@ if (Test-Path -LiteralPath (Join-Path $Racine 'sauvegardes')) { $demo += [IO.Dir
 foreach ($f in $demo) {
   if (Test-Path -LiteralPath $f) { foreach ($m in [regex]::Matches((Lire $f), '(?im)(?:passe|TOTP)[^:\r\n]*:\s*(\S{8,})')) { [void]$secrets.Add($m.Groups[1].Value) } }
 }
+# Mots de passe inventés par le test
+$inventes = Join-Path $Racine 'essai\secrets-essai.txt'
+if (Test-Path -LiteralPath $inventes) { foreach ($l in (Lire $inventes) -split '\r?\n') { if ($l.Length -ge 8) { [void]$secrets.Add($l) } } }
+# Codes de connexion : tout nombre isolé d'exactement six chiffres
+$codeSix = '(?<![\w:-]|\d\.)\d{6}(?![\w:-]|\.\d)'
 if ($Masquer) { foreach ($s in $secrets) { Write-Host "::add-mask::$s" }; Write-Host "$($secrets.Count) valeur(s) masquée(s)"; exit 0 }
 
 if (-not $Vers) { Write-Host 'Indiquez -Vers <dossier neuf>.'; exit 2 }
@@ -43,12 +48,13 @@ foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $Racine 'journaux') -File
   foreach ($s in $secrets) { $t = $t.Replace($s, '***') }
   $t = $t -replace 'eyJ[\w-]+\.[\w-]+\.[\w-]+', '***' -replace '(?i)\b[0-9a-f]{64,}\b', '***'
   $t = $t -replace '(?im)^(.*"?(?:cookie|set-cookie|authorization|x-csrf-token)"?\s*[:=]\s*)\S.*$', '$1***'
+  $t = $t -replace $codeSix, '******'
   $copie = Join-Path $Vers ($f.Name -replace '\.log\.1$', '.precedent.log')
   [IO.File]::WriteAllText($copie, $t, $utf8); $copies += $copie
 }
 foreach ($c in $copies) {
   $t = Lire $c
-  if (@($secrets | Where-Object { $t.Contains($_) }).Count) {
+  if (@($secrets | Where-Object { $t.Contains($_) }).Count -or $t -match $codeSix) {
     foreach ($x in $copies) { [IO.File]::Delete($x) }
     Write-Host 'Un secret restait dans une copie : aucun journal gardé.'; exit 1
   }
