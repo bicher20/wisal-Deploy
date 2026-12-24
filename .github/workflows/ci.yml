@@ -196,7 +196,7 @@ jobs:
         if: ${{ !cancelled() && steps.preparation.outcome == 'success' }}
         timeout-minutes: 20
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "installation-coupee"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\tester-kit-local.ps1 -Racine "$env:KIT_ESSAI" -Garder -Etapes "installation-coupee,dossier-servi"
           exit $LASTEXITCODE
       - name: Installation réelle, npm ci compris
         id: installation

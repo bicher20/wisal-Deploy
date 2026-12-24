@@ -222,8 +222,14 @@ function Ecrire-Texte([string]$f, [string[]]$lignes) {
   # UTF-8 sans BOM (dotenv lirait le BOM comme une partie du premier nom de variable)
   # À côté puis remplacé d'un coup : une coupure laisse l'ancien fichier ou le nouveau, jamais une moitié (.env, kit.json)
   $tmp = "$f.nouveau"
-  [IO.File]::WriteAllLines($tmp, $lignes, (New-Object Text.UTF8Encoding($false)))
-  if ([IO.File]::Exists($f)) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }
+  try {
+    [IO.File]::WriteAllLines($tmp, $lignes, (New-Object Text.UTF8Encoding($false)))
+    if ([IO.File]::Exists($f)) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }
+  } catch {
+    $raison = $_.Exception.GetBaseException().Message
+    try { [IO.File]::Delete($tmp) } catch { }      # il peut contenir des clés
+    Echec "écriture impossible, ancien contenu gardé : $f`n$raison"
+  }
 }
 function Lire-Json([string]$f) { return ([IO.File]::ReadAllText($f) | ConvertFrom-Json) }
 function Empreinte([string]$f) { return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -827,24 +833,74 @@ function Renommer-Dossier([string]$de, [string]$vers) {
     Start-Sleep -Seconds 1
   }
 }
-# Reste d'une installation coupée par une version précédente du kit : mis de côté, jamais effacé
-function Mettre-De-Cote([string]$d, [string]$quoi) {
+# Reste d'une installation coupée par une version précédente du kit : mis de côté, jamais effacé. L'appelant a vérifié qu'il
+# n'a pas pu servir.
+function Mettre-De-Cote([string]$d, [string]$quoi, [string]$aVerifier) {
   $cote = "$d.incomplet-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
   Renommer-Dossier $d $cote
-  Attention "$quoi : une installation précédente avait été coupée. Son reste est gardé dans $cote ; vous pouvez le supprimer."
+  Attention "$quoi : une installation précédente avait été coupée. Son reste est gardé ici : $cote"
+  Info "Le kit n'y a rien trouvé qui vienne de vous. Avant de vous en séparer, vérifiez vous-même : $aVerifier."
 }
 
 # « .git » existe dès la première seconde d'un clonage : il ne prouve rien. --git-dir évite de lire un dépôt parent.
+function Git-Depot([string]$chemin) { & git -c core.quotepath=false "--git-dir=$chemin\.git" "--work-tree=$chemin" $args 2>$null }
 function Depot-Lisible([string]$chemin) {
-  Natif { & git "--git-dir=$chemin\.git" rev-parse --quiet --verify 'HEAD^{commit}' 2>&1 | Out-Null }
+  Natif { Git-Depot $chemin rev-parse --quiet --verify 'HEAD^{commit}' | Out-Null }
   return $LASTEXITCODE -eq 0
 }
+function Fichiers-Absents([string]$chemin) { return @(Natif { Git-Depot $chemin diff --name-only --diff-filter=D HEAD } | Where-Object { $_ }) }
 function Depot-Complet([string]$chemin) {
   if (-not (Depot-Lisible $chemin)) { return $false }
   foreach ($f in 'package.json', 'package-lock.json') { if (-not (Test-Path -LiteralPath (Join-Path $chemin $f))) { return $false } }
-  $attendus = @(Natif { & git "--git-dir=$chemin\.git" ls-tree -r --name-only HEAD 2>$null }).Count
-  $absents = @(Natif { & git "--git-dir=$chemin\.git" "--work-tree=$chemin" diff --name-only --diff-filter=D HEAD 2>$null }).Count
-  return $LASTEXITCODE -eq 0 -and $attendus -gt 0 -and $absents * 2 -lt $attendus
+  $attendus = @(Natif { Git-Depot $chemin ls-tree -r --name-only HEAD }).Count
+  return $attendus -gt 0 -and (Fichiers-Absents $chemin).Count * 2 -lt $attendus
+}
+
+# Tout ce qui montre qu'un dépôt a pu servir. Vide : c'est à coup sûr le reste d'un clonage coupé. Au moindre doute, une trace.
+function Traces-Depot([string]$chemin) {
+  $dossierGit = Join-Path $chemin '.git'
+  $traces = @()
+  foreach ($x in Get-ChildItem -LiteralPath $chemin -Force) {
+    if (($x.Name -like '.env*' -and $x.Name -ne '.env.example') -or $x.Name -in 'storage', 'uploads', 'node_modules', '.next', 'comptes-demo.txt') { $traces += $x.Name }
+  }
+  if (-not (Depot-Lisible $chemin)) {
+    # Clonage coupé au tout début : ni liste de fichiers, ni historique, ni branche, et rien à côté de .git
+    $vecu = @('index', 'logs', 'packed-refs', 'ORIG_HEAD') | Where-Object { Test-Path -LiteralPath (Join-Path $dossierGit $_) }
+    $branches = Join-Path $dossierGit 'refs\heads'
+    if ($vecu -or ((Test-Path -LiteralPath $branches) -and @(Get-ChildItem -LiteralPath $branches -Recurse -File -Force).Count)) { $traces += 'un historique Git devenu illisible' }
+    if (@(Get-ChildItem -LiteralPath $chemin -Force | Where-Object { $_.Name -ne '.git' }).Count) { $traces += 'des fichiers' }
+    return @($traces | Select-Object -Unique)
+  }
+  # Commits, remises de côté (stash) et anciennes positions absents du dépôt d'origine
+  $locaux = "$(Natif { Git-Depot $chemin rev-list --count --all --reflog HEAD --not --remotes })".Trim()
+  if ($LASTEXITCODE -ne 0 -or $locaux -ne '0') { $traces += 'des commits faits sur ce PC' }
+  if (Test-Path -LiteralPath (Join-Path $dossierGit 'index')) {
+    $lignes = @(Natif { Git-Depot $chemin status --porcelain --untracked-files=all --ignored }); if ($LASTEXITCODE -ne 0) { $traces += 'un état Git illisible' }
+    if (@($lignes | Where-Object { $_ -match '^\?\? ' }).Count) { $traces += 'des fichiers ajoutés' }
+    if (@($lignes | Where-Object { $_ -match '^!! ' }).Count -and -not $traces.Count) { $traces += 'des fichiers créés par Wisal' }
+    if (@($lignes | Where-Object { $_ -and $_ -notmatch '^(\?\?|!!| D) ' }).Count) { $traces += 'des fichiers modifiés' }
+    return @($traces | Select-Object -Unique)
+  }
+  # Pas de liste de fichiers : Git ne l'écrit qu'à la fin du clonage. Chaque fichier présent doit être celui du dépôt, ou vide.
+  $prevus = @{}
+  foreach ($l in @(Natif { Git-Depot $chemin ls-tree -r HEAD })) { if ($l -match '^\d+ blob ([0-9a-f]+)\t(.+)$') { $prevus[$Matches[2]] = $Matches[1] } }
+  foreach ($f in [IO.Directory]::GetFiles($chemin, '*', 'AllDirectories')) {
+    if ($f.StartsWith("$dossierGit\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+    $nomGit = $f.Substring($chemin.Length + 1).Replace('\', '/')
+    if (-not $prevus.ContainsKey($nomGit)) { $traces += 'des fichiers ajoutés'; break }
+    if ((Get-Item -LiteralPath $f -Force).Length -eq 0) { continue }
+    if ("$(Natif { Git-Depot $chemin hash-object --no-filters -- $f })".Trim() -ne $prevus[$nomGit]) { $traces += 'des fichiers modifiés'; break }
+  }
+  return @($traces | Select-Object -Unique)
+}
+
+function Refuser-Depot([string]$chemin, [string]$d, [string[]]$traces) {
+  $m = "$d est incomplet, mais ce dossier a pu servir : rien n'y a été changé.`n  Dossier : $chemin`n  Trouvé  : $($traces -join ', ')"
+  if (-not (Depot-Lisible $chemin)) { Echec "$m`n  Son historique Git est illisible. Copiez d'abord ce dossier ailleurs, puis prévenez l'équipe : des commits ou des fichiers peuvent n'exister que là." }
+  $absents = @(Fichiers-Absents $chemin)
+  $m += "`n  Manquent : $(($absents | Select-Object -First 10) -join ', ')"
+  if ($absents.Count -gt 10) { Echec "$m et $($absents.Count - 10) autre(s). Copiez d'abord ce dossier ailleurs, puis prévenez l'équipe." }
+  Echec "$m`nPour remettre ces seuls fichiers, sans toucher au reste, dans PowerShell :`n  & '$(Join-Path $Outils 'git\cmd\git.exe')' -C '$($chemin -replace "'", "''")' restore --source=HEAD -- $(($absents | ForEach-Object { "'$($_ -replace "'", "''")'" }) -join ' ')"
 }
 
 function Cloner-Depots {
@@ -862,9 +918,9 @@ function Cloner-Depots {
         Garder-Fins-De-Ligne $chemin $d
       }
       if (-not (Depot-Complet $chemin)) {
-        # Un .env prouve que le dépôt a déjà servi : on n'y touche pas
-        if (Test-Path -LiteralPath (Join-Path $chemin '.env')) { Echec "$d est incomplet : des fichiers de son code manquent. Pour les remettre : git -C `"$chemin`" restore ." }
-        Mettre-De-Cote $chemin $d
+        $traces = @(Traces-Depot $chemin)
+        if ($traces.Count) { Refuser-Depot $chemin $d $traces }
+        Mettre-De-Cote $chemin $d 'ni réglage (.env, .env.local), ni dossier « storage », ni fichier que vous auriez ajouté'
       }
     } elseif ((Test-Path -LiteralPath $chemin) -and @(Get-ChildItem -LiteralPath $chemin -Force | Select-Object -First 1).Count) { Echec "$chemin existe et n'est pas le code de Wisal. Déplacez ce dossier, puis recommencez." }
 
@@ -941,13 +997,22 @@ function Base-Complete([string]$d) {
   foreach ($f in 'PG_VERSION', 'postgresql.conf', 'pg_hba.conf', 'global\pg_control', 'base\1\PG_VERSION', 'base\4\PG_VERSION', 'base\5\PG_VERSION') { if (-not (Test-Path -LiteralPath (Join-Path $d $f))) { return $false } }
   return $true
 }
+# Une base créée après initdb porte un numéro à partir de 16384 : celles de Wisal en font partie
+function Traces-Base {
+  $traces = @()
+  $bases = Join-Path $PgDonnees 'base'
+  if ((Test-Path -LiteralPath $bases) -and @(Get-ChildItem -LiteralPath $bases -Directory -Force | Where-Object { $_.Name -notmatch '^\d{1,9}$' -or [int]$_.Name -ge 16384 }).Count) { $traces += 'au moins une base de données créée par Wisal' }
+  if (@(@($Temoin, $TemoinDroits, $FichierCode) | Where-Object { Test-Path -LiteralPath $_ }).Count) { $traces += 'la trace d''un démarrage réussi' }
+  if ((Test-Path -LiteralPath $EnvBack) -and (Lire-Env $EnvBack)['OPENFGA_STORE_ID']) { $traces += 'des droits déjà enregistrés (.env)' }
+  return $traces
+}
 function Initialiser-Base {
   Titre 'Base de données locale'
   if ((Test-Path -LiteralPath $PgDonnees) -and -not (Base-Complete $PgDonnees)) {
-    # Une base qui a déjà servi n'est jamais remplacée par une base vide sans le dire
-    $servi = @(@($Temoin, $TemoinDroits, $FichierCode) | Where-Object { Test-Path -LiteralPath $_ }).Count
-    if ($servi) { Echec "la base de données est abîmée : des fichiers manquent dans $PgDonnees. Rien n'a été changé. Prévenez l'équipe, ou renommez ce dossier, relancez « wisal install », puis restaurez une sauvegarde (« wisal restore »)." }
-    if (@(Get-ChildItem -LiteralPath $PgDonnees -Force | Select-Object -First 1).Count) { Mettre-De-Cote $PgDonnees 'base de données' } else { [IO.Directory]::Delete($PgDonnees, $false) }
+    # Une base qui a pu servir n'est jamais remplacée par une base vide
+    $traces = @(Traces-Base)
+    if ($traces.Count) { Echec "la base de données est abîmée, des fichiers manquent, mais elle a pu servir : rien n'a été changé.`n  Dossier : $PgDonnees`n  Trouvé  : $($traces -join ', ')`nElle contient peut-être vos comptes et vos annonces. Copiez d'abord ce dossier ailleurs, puis prévenez l'équipe." }
+    if (@(Get-ChildItem -LiteralPath $PgDonnees -Force | Select-Object -First 1).Count) { Mettre-De-Cote $PgDonnees 'base de données' 'son dossier « base » ne doit contenir aucun dossier numéroté 16384 ou plus' } else { [IO.Directory]::Delete($PgDonnees, $false) }
   }
   if (-not (Test-Path -LiteralPath $PgDonnees)) {
     $provisoire = "$PgDonnees.creation"
@@ -1953,7 +2018,7 @@ function Lancer-Creation([hashtable]$r) {
   $sortie = $p.StandardOutput.ReadToEndAsync(); $erreurs = $p.StandardError.ReadToEndAsync()
   try { $octets = [Text.Encoding]::UTF8.GetBytes("$($r.motDePasse)`n"); $p.StandardInput.BaseStream.Write($octets, 0, $octets.Length); $p.StandardInput.Close() } catch [IO.IOException] { }   # déjà arrêté : sa sortie dit pourquoi
   $p.WaitForExit()
-  return @{ Code = $p.ExitCode; Texte = "$($sortie.Result)`n$($erreurs.Result)".Replace($r.motDePasse, '***') }
+  return @{ Code = $p.ExitCode; Texte = "$($sortie.Result)`n$($erreurs.Result)".Replace($r.motDePasse, '***').Replace($r.motDePasse.Replace('\', '\\').Replace('"', '\"'), '***') }
 }
 
 function Creer-Admin {

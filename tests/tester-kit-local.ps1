@@ -82,6 +82,7 @@ if ($liens) { Write-Host "Refusé : $(@($liens)[0]) est un lien vers un autre do
 [IO.File]::WriteAllText((Join-Path $Racine $Marque), "Dossier du test tester-kit-local.ps1`r`n")
 # Même marque que celle du kit : le dossier du test contient déjà des fichiers, le kit le refuserait sinon
 function Marquer([string]$r) { [IO.File]::WriteAllText((Join-Path $r 'kit.json'), (@{ kit = 'wisal-local'; format = 1; racine = $r; decalagePorts = $DecalagePorts } | ConvertTo-Json), (New-Object Text.UTF8Encoding($false))) }
+function Marquer-Dossier([string]$r) { [void][IO.Directory]::CreateDirectory($r); Marquer $r }
 if (-not (Test-Path -LiteralPath (Join-Path $Racine 'kit.json'))) { Marquer $Racine }
 
 $PortPg = 5433 + $DecalagePorts; $PortApi = 4000 + $DecalagePorts; $PortFga = 8081 + $DecalagePorts
@@ -542,6 +543,16 @@ Etape 'droits-dossier' {
   Verifier 'dossier personnel partagé à la main : partage retiré' ($Code -eq 0 -and @(Get-Acl -LiteralPath $r4 | ForEach-Object { $_.Access } | Where-Object { -not $_.IsInherited -and "$($_.IdentityReference)" -ne $moi }).Count -eq 0) $Sortie
 }
 
+Etape 'ecriture' {
+  $r = Join-Path $Essai 'ecriture'; [void][IO.Directory]::CreateDirectory($r); $f = Join-Path $r '.env'
+  foreach ($x in 'ouvert par un autre programme', 'en lecture seule') {
+    Ecrire $f 'TOKEN_PEPPER=ancien'; $verrou = $null
+    if ($x -like 'ouvert*') { $verrou = New-Object IO.FileStream($f, 'Open', 'Read', 'Read') } else { [IO.File]::SetAttributes($f, 'ReadOnly') }
+    try { Dans-Le-Kit 'Ecrire-Texte "$Racine\.env" @(''TOKEN_PEPPER=nouveau'')' $r } finally { if ($verrou) { $verrou.Dispose() }; [IO.File]::SetAttributes($f, 'Normal') }
+    Verifier "fichier $x : échec qui le nomme, ancien contenu gardé, aucune copie des clés" ($Code -eq 1 -and $Sortie.Contains($f) -and (Lire $f) -eq 'TOKEN_PEPPER=ancien' -and -not (Test-Path -LiteralPath "$f.nouveau")) $Sortie
+  }
+}
+
 Etape 'environnement'  {
   # Première installation : pas encore de code cloné, donc aucune liste de variables à lire
   $pieges = @{ OPENAI_API_KEY = 'cle-session'; GOOGLE_CLIENT_ID = 'g'; CMI_STORE_KEY = 'c'; EMAIL_FROM = 'e'; DATABASE_URL = 'postgresql://x@db.exemple.test/x'; NODE_OPTIONS = '--no-warnings'; VARIABLE_INCONNUE = 'v'; HTTPS_PROXY = 'http://proxy.exemple.test:1' }
@@ -708,6 +719,13 @@ Etape 'installation-coupee' {
     Dans-Le-Kit ($debut + 'Cloner-Depots') $r
     Verifier "coupure $m : repris seul, code entier, aucun reste" ($Code -eq 0 -and (Code-Entier) -and (Restes).Count -eq 0) "$Sortie`n$((Restes) -join ', ')"
   }
+  # Le même reste, à la place définitive : ce que laissait une version précédente du kit
+  Retirer-Dossier $depot
+  $coupe = Couper 'Cloner-Depots' $moments['pendant l''écriture des fichiers']
+  if (Test-Path -LiteralPath $lieux[0]) { [IO.Directory]::Move($lieux[0], $depot) }
+  Dans-Le-Kit ($debut + 'Cloner-Depots') $r
+  Verifier 'reste d''un ancien kit coupé en pleine écriture : repris, mis de côté sans conseil de suppression' ($coupe -and $Code -eq 0 -and (Code-Entier) -and $Sortie -match 'gardé ici' -and $Sortie -match 'vérifiez vous-même' -and $Sortie -notmatch 'supprim') $Sortie
+  Get-ChildItem -LiteralPath (Join-Path $r 'depots') -Directory -Force | Where-Object { $_.Name -match 'incomplet' } | ForEach-Object { Retirer-Dossier $_.FullName }
   $coupe = Couper 'Initialiser-Base' { @("$base.creation", $base | Where-Object { [IO.File]::Exists("$_\PG_VERSION") }).Count }
   Verifier 'coupure pendant initdb : la création était en cours' ($coupe -and -not (Test-Path -LiteralPath "$base\base\5\PG_VERSION")) ''
   $essaiBase = $debut + 'Initialiser-Base; Demarrer-Service ''postgres''; Write-Host "REPONSE=$(Valeur ''postgres'' ''SELECT 40 + 2'')"; Arreter-Services @(''postgres'')'
@@ -716,19 +734,19 @@ Etape 'installation-coupee' {
 
   # Restes laissés à la place définitive par une version précédente du kit : mis de côté, jamais effacés
   $git = Join-Path $Outils 'git\cmd\git.exe'
-  Retirer-Dossier $depot; [void][IO.Directory]::CreateDirectory("$depot\.git\objects"); Ecrire "$depot\.git\config" ''; Ecrire "$depot\temoin.txt" 'x'
+  Retirer-Dossier $depot; [void][IO.Directory]::CreateDirectory("$depot\.git\objects"); Ecrire "$depot\.git\config" ''; Ecrire "$depot\.git\objects\temoin" 'x'
   Dans-Le-Kit ($debut + 'Cloner-Depots') $r
-  Verifier 'dépôt illisible d''un ancien kit : repris, reste mis de côté' ($Code -eq 0 -and (Code-Entier) -and @(Get-ChildItem -Path (Join-Path $r 'depots\wisal-backend.incomplet-*\temoin.txt')).Count -eq 1) $Sortie
+  Verifier 'dépôt illisible d''un ancien kit : repris, reste mis de côté' ($Code -eq 0 -and (Code-Entier) -and @(Get-ChildItem -Path (Join-Path $r 'depots\wisal-backend.incomplet-*\.git\objects\temoin')).Count -eq 1) $Sortie
   $vide = Join-Path $r 'depots\sans-fichiers'; & $git -c core.autocrlf=false clone --quiet --no-checkout $depot $vide; & $git -C $vide remote set-url origin 'https://github.com/bicher20/wisal-backend.git'
   Retirer-Dossier $depot; [IO.Directory]::Move($vide, $depot)
   Dans-Le-Kit ($debut + 'Cloner-Depots') $r
   Verifier 'dépôt sans aucun fichier d''un ancien kit : repris' ($Code -eq 0 -and (Code-Entier)) $Sortie
   Ecrire "$depot\.env" 'A=1'; [IO.File]::Delete("$depot\package.json")
   Dans-Le-Kit ($debut + 'Cloner-Depots') $r
-  Verifier 'dépôt déjà utilisé et incomplet : jamais « OK », commande donnée, .env gardé' ($Code -eq 1 -and $Sortie -notmatch 'OK  wisal-backend' -and $Sortie -match 'restore \.' -and (Test-Path -LiteralPath "$depot\.env")) $Sortie
+  Verifier 'dépôt déjà utilisé et incomplet : jamais « OK », commande donnée, .env gardé' ($Code -eq 1 -and $Sortie -notmatch 'OK  wisal-backend' -and $Sortie -match 'restore --source=HEAD -- ''package.json''' -and (Test-Path -LiteralPath "$depot\.env")) $Sortie
   Retirer-Dossier $base; [void][IO.Directory]::CreateDirectory("$base\base\1"); Ecrire "$base\PG_VERSION" "16`n"; Ecrire "$r\donnees\exemples-charges.txt" 'x'
   Dans-Le-Kit $essaiBase $r
-  Verifier 'base qui a servi et abîmée : refus, rien de changé' ($Code -eq 1 -and $Sortie -match 'base de données est abîmée' -and $Sortie -notmatch 'OK  base PostgreSQL' -and (Test-Path -LiteralPath "$base\PG_VERSION")) $Sortie
+  Verifier 'base qui a servi et abîmée : refus, rien de changé' ($Code -eq 1 -and $Sortie -match 'base de données est abîmée.*a pu servir' -and $Sortie -notmatch 'OK  base PostgreSQL' -and (Test-Path -LiteralPath "$base\PG_VERSION")) $Sortie
   [IO.File]::Delete("$r\donnees\exemples-charges.txt")
   Dans-Le-Kit $essaiBase $r
   Verifier 'base inachevée d''un ancien kit : reprise, reste mis de côté' ($Code -eq 0 -and $Sortie -match 'REPONSE=42' -and @((Restes) -match 'postgres\.incomplet').Count -eq 1) $Sortie
@@ -737,6 +755,52 @@ Etape 'installation-coupee' {
     Dans-Le-Kit ($debut + 'Arreter-Services @(''postgres'')') $r
     Retirer-Dossier $r
   }
+}
+
+# Dossiers abîmés mais qui ont servi : le kit refuse, ne change rien, et n'invite jamais à supprimer. Dépôts locaux, sans réseau.
+Etape 'dossier-servi' {
+  $z = Join-Path $Essai 'servi'; if (Test-Path -LiteralPath $z) { Retirer-Dossier $z }
+  $git = Join-Path $Outils 'git\cmd\git.exe'; $origine = Join-Path $z 'origine'; [void][IO.Directory]::CreateDirectory("$origine\src")
+  foreach ($f in 'package.json', 'package-lock.json', 'src\a.ts', 'src\b.ts', "src\l'été.ts") { Ecrire "$origine\$f" "{`"f`":1}`n" }; Ecrire "$origine\.gitignore" "node_modules/`n.env`n.env.*`n/storage/`n"
+  function G { $e = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & $git -c user.name=essai -c user.email=essai@essai.test -c core.autocrlf=false @args 2>&1 | Out-Null } finally { $ErrorActionPreference = $e } }
+  G init --quiet -b main $origine; G -C $origine add --all; G -C $origine commit --quiet -m depart
+  function Tout([string]$d) { return @([IO.Directory]::GetFiles($d, '*', 'AllDirectories') | Where-Object { $_ -notmatch '\\\.git\\index$' } | Sort-Object | ForEach-Object { "$_ $((Get-FileHash -LiteralPath $_).Hash)" }) -join "`n" }
+  function Local-Commit([string]$c) { Ecrire "$c\src\a.ts" "mon travail`n"; G -C $c commit --quiet -am 'mon travail' }
+  $cas = [ordered]@{
+    'site : package-lock.json manquant, commit local et .env.local' = @('wisal-front', { param($c) Local-Commit $c; Ecrire "$c\.env.local" 'A=1'; [IO.File]::Delete("$c\package-lock.json") }, 'commits faits sur ce PC')
+    'admin : .git\HEAD abîmé, commit local et .env.local' = @('wisal-admin', { param($c) Local-Commit $c; Ecrire "$c\.env.local" 'A=1'; Ecrire "$c\.git\HEAD" '' }, 'historique Git est illisible')
+    'API sans .env : package-lock.json manquant, commit local et storage' = @('wisal-backend', { param($c) Local-Commit $c; [void][IO.Directory]::CreateDirectory("$c\storage"); Ecrire "$c\storage\photo.webp" 'photo'; [IO.File]::Delete("$c\package-lock.json") }, 'storage')
+    'fichier modifié, jamais enregistré' = @('wisal-front', { param($c) Ecrire "$c\src\b.ts" "en cours`n"; [IO.File]::Delete("$c\package.json"); [IO.File]::Delete("$c\src\l'été.ts") }, 'fichiers modifiés')
+    'fichier ajouté, jamais enregistré' = @('wisal-front', { param($c) Ecrire "$c\src\nouveau.ts" 'x'; [IO.File]::Delete("$c\package.json") }, 'fichiers ajoutés')
+    'node_modules présent' = @('wisal-front', { param($c) [void][IO.Directory]::CreateDirectory("$c\node_modules"); Ecrire "$c\node_modules\x" 'x'; [IO.File]::Delete("$c\package.json") }, 'node_modules')
+    'travail remis de côté (stash)' = @('wisal-front', { param($c) Ecrire "$c\src\b.ts" "en cours`n"; G -C $c stash; [IO.File]::Delete("$c\package.json") }, 'commits faits sur ce PC')
+    'sans liste de fichiers, un fichier changé' = @('wisal-front', { param($c) [IO.File]::Delete("$c\.git\index"); Ecrire "$c\src\b.ts" "en cours`n"; [IO.File]::Delete("$c\package.json") }, 'fichiers modifiés')
+  }
+  $n = 0
+  foreach ($k in $cas.Keys) {
+    $n++; $d, $abimer, $attendu = $cas[$k]; $r = Join-Path $z "cas$n"; $c = Join-Path $r "depots\$d"; [void][IO.Directory]::CreateDirectory("$r\depots"); Marquer $r
+    G clone --quiet $origine $c; G -C $c config core.autocrlf false; & $abimer $c; $avant = Tout $c
+    Dans-Le-Kit "`$Outils = '$($Outils -replace "'", "''")'; Ajouter-Chemins; `$DepotsWisal = @('$d'); Cloner-Depots" $r
+    Verifier "$k : refus, rien de changé" ($Code -eq 1 -and $Sortie -match 'a pu servir' -and $Sortie -match $attendu -and (Tout $c) -eq $avant -and @(Get-ChildItem -LiteralPath "$r\depots" -Force).Count -eq 1) $Sortie
+    Verifier "$k : ni « supprimer », ni « restore . »" ($Sortie -notmatch 'supprim|restore \.') $Sortie
+    if ($n -eq 4) {
+      # La commande proposée, tapée telle quelle : les fichiers absents reviennent, le travail en cours reste
+      $commande = [regex]::Match($Sortie, '(?m)^\s+(& ''.+ restore --source=HEAD -- .+)$').Groups[1].Value.Trim()
+      if ($commande) { $ErrorActionPreference = 'Continue'; Invoke-Command -ScriptBlock ([scriptblock]::Create($commande)) 2>&1 | Out-Null; $ErrorActionPreference = 'Stop' }
+      Verifier 'commande proposée : fichiers absents remis, fichier modifié intact' ((Test-Path -LiteralPath "$c\package.json") -and (Test-Path -LiteralPath "$c\src\l'été.ts") -and (Lire "$c\src\b.ts") -eq "en cours`n") $Sortie
+    }
+  }
+  # Base avec des données, un fichier manquant, sans témoin de l'ancien kit
+  foreach ($avecEnv in $true, $false) {
+    $n++; $r = Join-Path $z "cas$n"; $b = Join-Path $r 'donnees\postgres'; Marquer-Dossier $r
+    foreach ($x in 'global', 'base\1', 'base\4', 'base\5', 'base\16384') { [void][IO.Directory]::CreateDirectory("$b\$x"); Ecrire "$b\$x\PG_VERSION" "16`n" }
+    Ecrire "$b\PG_VERSION" "16`n"; Ecrire "$b\postgresql.conf" ''; Ecrire "$b\global\pg_control" 'x'; Ecrire "$b\base\16384\2619" 'mes annonces'
+    if ($avecEnv) { [void][IO.Directory]::CreateDirectory("$r\depots\wisal-backend"); Ecrire "$r\depots\wisal-backend\.env" "NODE_ENV=development`n" }
+    $avant = Tout $b
+    Dans-Le-Kit 'function Muet { throw ''INITDB LANCE'' }; Initialiser-Base' $r
+    Verifier "base avec des données, pg_hba.conf manquant ($(if ($avecEnv) { 'avec' } else { 'sans' }) .env) : refus, rien de changé" ($Code -eq 1 -and $Sortie -match 'a pu servir' -and $Sortie -notmatch 'INITDB|supprim' -and (Tout $b) -eq $avant -and @(Get-ChildItem -LiteralPath "$r\donnees" -Force).Count -eq 1) $Sortie
+  }
+  Retirer-Dossier $z
 }
 
 Etape 'installation' {

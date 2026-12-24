@@ -72,7 +72,7 @@ Les ports sont choisis pour ne pas gêner un autre PostgreSQL ou Redis déjà in
 ## En cas de problème
 - **Commencez par `.\wisal doctor`** : chaque ligne en erreur dit quoi faire.
 - **Une mise à jour ne démarre pas :** tapez la commande affichée, `.\wisal revenir`. Refaites la mise à jour quand l'équipe l'aura corrigée.
-- **Installation coupée** (fenêtre fermée, PC éteint) : relancez `.\wisal install`, il reprend seul. Un dossier `…incomplet-<date>` peut rester : c'est l'ancien reste, vous pouvez le supprimer.
+- **Installation coupée** (fenêtre fermée, PC éteint) : relancez `.\wisal install`, il reprend seul. Si un dossier a pu servir, le kit n'y touche pas et dit ce qu'il y a trouvé. Un dossier `…incomplet-<date>` peut rester d'une ancienne version : vérifiez son contenu, comme le message l'indique, avant de vous en séparer.
 - **« Le kit n'y reconnaît pas une installation » :** ce dossier n'a pas été créé par le kit, ou il a été déplacé. Le message dit quoi faire ; rien n'a été changé. Une installation faite avec une version précédente du kit est reconnue toute seule.
 - **« Port déjà utilisé par un autre programme » :** le message donne son nom et son numéro. Fermez ce programme, puis relancez `.\wisal start`.
 - **Journaux :** `wisal-local\journaux\`. Le journal de la session précédente est gardé avec la fin `.1`.
