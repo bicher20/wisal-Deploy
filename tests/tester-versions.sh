@@ -266,10 +266,11 @@ case "$1 $2" in
   "tag "*) i="$(id_de "$2")"; echo "$3 ${i:-$2}" >>"$F/images" ;;
   "run --rm")
     [[ -f "$F/panne" && "$*" =~ $(cat "$F/panne") ]] && { echo "docker: Error response from daemon" >&2; exit 125; }
-    i="$(id_de "$7")"; cd "$F/m_${i:-$7}" && shift 5 && case "$1" in ls) ls ;; sh) sha256sum -- *.sql ;; *) cat "${3#drizzle/}" ;; esac ;;
+    i="$(id_de "$7")"; cd "$F/m_${i:-$7}" && shift 5 && case "$1" in ls) ls ;; sh) if [[ "$*" == *controle-durcissement* ]]; then [[ -f "$F/controle" ]] && echo oui || echo non; else sha256sum -- *.sql; fi ;; *) cat "${3#drizzle/}" ;; esac ;;
   "compose -p")
     case " $* " in
       *" build api "*) [[ -f "$F/construction_ko" ]] && exit 1; echo "wisal-backend:dokploy $(cat "$F/construite")" >>"$F/images" ;;
+      *" node dist/scripts/controle-durcissement.js "*) cat "$F/controle"; grep -q '"total": 0,' "$F/controle" ;;
       *" run --rm --no-deps -T api node dist/src/db/migrate.js "*) [[ ! -f "$F/apres" ]] || cat "$F/apres" >"$F/sante"; [[ ! -f "$F/migration_ko" ]] ;;
     esac ;;
 esac
@@ -340,7 +341,20 @@ essai_sql "ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT nullif('','');" 
 essai_sql 'ALTER TABLE users ADD COLUMN b text DEFAULT f() NOT NULL;' "obligatoire, défaut donné par une fonction"
 essai_sql 'ALTER TABLE users ADD COLUMN b type_maison DEFAULT NULL;' "type maison avec DEFAULT NULL"
 accepte_sql "ALTER TABLE users ADD COLUMN a boolean DEFAULT false NOT NULL, ADD COLUMN b jsonb NOT NULL DEFAULT '{}'::jsonb, ADD COLUMN c timestamp with time zone DEFAULT now() NOT NULL, ADD COLUMN d uuid DEFAULT gen_random_uuid() NOT NULL, ADD COLUMN f text[] DEFAULT '{}'::text[] NOT NULL, ADD COLUMN g integer NOT NULL DEFAULT -1, ADD COLUMN h text DEFAULT NULL;" "valeurs par défaut simples"
-essai_sql 'CREATE TABLE t (a) AS SELECT f();' "CREATE TABLE … AS"
+essai_sql 'ALTER TABLE users ADD COLUMN a uuid DEFAULT gen_random_uuid() REFERENCES users(id);' "clé étrangère avec un défaut tiré au hasard"
+essai_sql 'ALTER TABLE users ADD COLUMN a uuid DEFAULT gen_random_uuid() NOT NULL REFERENCES users(id);' "… obligatoire"
+essai_sql 'CREATE INDEX i ON t ((note::int));' "index sur une conversion"
+essai_sql 'CREATE INDEX i ON t (f(note));' "index sur une fonction"
+essai_sql 'CREATE INDEX i ON t (a) WHERE note::int > 0;' "index partiel avec une conversion"
+essai_sql 'ALTER TABLE users ADD COLUMN a text COLLATE "C"CHECK (a <> 1);' "CHECK collé à un guillemet"
+essai_sql 'ALTER TABLE users ADD COLUMN a int[]UNIQUE;' "UNIQUE collé à un crochet"
+essai_sql 'ALTER TABLE users ADD COLUMN a int DEFAULT (nullif(1,1))NOT NULL;' "NOT NULL collé à une parenthèse"
+essai_sql '-- note\rDROP TABLE users;' "DROP caché par un retour chariot seul après un commentaire"
+essai_sql 'CREATE TABLE "public.users"(a int);\nALTER TABLE users ADD CONSTRAINT c CHECK (a > 0);' "table nommée « public.users », confondue avec users"
+essai_sql 'CREATE TABLE "a b"(a int);\nCREATE UNIQUE INDEX i ON "a_b"(a);' "noms rapprochés à tort"
+accepte_sql "ALTER TABLE users ADD COLUMN a uuid REFERENCES users(id) ON DELETE SET NULL;\nCREATE INDEX i ON users USING gin (\"b\" gin_trgm_ops);\nCREATE INDEX j ON v USING btree ((\"snapshot\"->>'slug'));\nCREATE INDEX k ON users (a DESC NULLS LAST, b) WHERE a IS NOT NULL AND b = 'x';\nCREATE TABLE neuve(note text);\nCREATE INDEX l ON neuve ((note::int));" "clé étrangère facultative, index simples, sur un champ JSON, et libre sur une table neuve"
+# shellcheck disable=SC1003  # texte SQL
+essai_sql 'CREATE TABLE t (a) AS SELECT f();\' "CREATE TABLE … AS"
 # shellcheck disable=SC2016  # texte SQL
 essai_sql 'CREATE INDEX i$b$ ON t(x); DROP TABLE users; CREATE INDEX j$b$ ON t(x);' "« $ » dans un nom, qui cacherait un DROP"
 accepte_sql 'CREATE TYPE "e" AS ENUM('"'nul'"');\nALTER TABLE users ADD COLUMN a "public"."e";\nALTER TABLE users ADD COLUMN b varchar(20), ADD COLUMN c timestamp with time zone, ADD COLUMN d text[], ADD COLUMN f type_maison DEFAULT 1 NOT NULL;\nCREATE TABLE t (a text DEFAULT CAST(NULL AS text), b int GENERATED ALWAYS AS (1) STORED);' "types courants, énumération de la même migration, table avec « as » dans ses colonnes"
@@ -367,6 +381,11 @@ prep ancienne && grep -q API_INCHANGEE "$TMP/prep" && ! grep -q migrate.js "$P/j
 # T1 : l'API va bien au départ ; un ralentissement pendant la migration ne doit pas priver du retour
 echo unhealthy >"$P/apres"; prep nouvelle; [[ $? == 0 && "$(image wisal-backend:precedente)" == ancienne ]] && grep -q "ne va plus bien" "$TMP/prep"
 verifier $? "API saine au départ, malade après la migration : son image est gardée, et c'est dit (T1)"; rm -f "$P/apres" "$P/sante"
+# Contrôle des lignes que de nouvelles contraintes refuseraient (migration 0061) : lancé avec la nouvelle image
+echo '{ "total": 3, "regles": [] }' >"$P/controle"; prep risquee --migrations-verifiees; [[ $? == 1 && "$(image wisal-backend:dokploy)" == ancienne ]] && grep -q '"total": 3' "$TMP/prep" && grep -q 'corriger' "$TMP/prep" && ! grep -q migrate.js "$P/journal"
+verifier $? "lignes que la base refuserait : arrêt avant la migration, même avec --migrations-verifiees"
+echo '{ "total": 0, "regles": [] }' >"$P/controle"; prep risquee; [[ $? == 1 ]] && grep -q '"total": 0' "$TMP/prep" && grep -q -- '--migrations-verifiees' "$TMP/prep"; verifier $? "aucune ligne fautive : le total est affiché, l'arrêt demande l'option"
+prep risquee --migrations-verifiees && grep -q migrate.js "$P/journal"; verifier $? "… et l'option laisse passer"; rm -f "$P/controle"
 # E1 : B (en panne) tourne, A est gardée ; préparer le correctif C ne doit pas remplacer A par B
 echo en_panne >"$P/tourne"; echo unhealthy >"$P/sante"; mkdir -p "$P/m_en_panne"; cp "$P/m_ancienne/"* "$P/m_en_panne/"
 prep2() { echo "$1" >"$P/construite"; printf 'wisal-backend:precedente bonne\nwisal-backend:dokploy en_panne\n' >"$P/images"; : >"$P/journal"; FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" "${@:2}" >"$TMP/prep" 2>&1; }
