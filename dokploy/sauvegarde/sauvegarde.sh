@@ -12,6 +12,8 @@
 #    (7 / 4 / 6 par défaut), puis récupération de la place (prune) ;
 #  5. le jour BACKUP_CHECK_WEEKDAY (7 = dimanche) ou avec --verifier : restic check + relecture d'une part des données
 #    (BACKUP_CHECK_SUBSET, 5 % par défaut) + restauration test d'un échantillon de fichiers comparés à l'original ;
+#  (avant tout, et quoi qu'il arrive ensuite : occupation du disque du serveur et du stockage externe, un e-mail par jour au
+#   plus à partir de 80 % ; jamais un motif d'arrêt)
 #  6. fichier témoin .derniere-reussite (lu par l'automatisation « Contrôle des sauvegardes » et le healthcheck),
 #    journal /sauvegardes/journal.log, alerte e-mail en cas d'échec ; puis appel de l'adresse de contrôle externe
 #    BACKUP_PING_URL (facultative ici, exigée par wisal-doctor en production) : c'est ce service qui prévient si l'appel
@@ -49,25 +51,52 @@ FORCER_CONTROLE=0
 [ "${1:-}" = "--verifier" ] && FORCER_CONTROLE=1
 
 mkdir -p "$RACINE"
-log() { printf '%s sauvegarde %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$JOURNAL"; }
+log() { printf '%s sauvegarde %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$JOURNAL" || true; }  # journal non écrit (disque plein) : pas un motif d'arrêt
 
 # Valeur entre guillemets pour « curl --config - » : clé et adresse passent par l'entrée standard, jamais par les arguments,
 # que la liste des processus du conteneur montre
 pour_curl() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
 
 alerte() {
-  # Alerte e-mail facultative (Resend), sans jamais inclure de secret ni de donnée
-  [ -n "${BACKUP_ALERT_EMAIL:-}" ] && [ -n "${RESEND_API_KEY:-}" ] || return 0
+  courriel "Sauvegarde $STAMP : $1" "La sauvegarde $STAMP du serveur Wisal a rencontré un problème : $1." "$1" || true
+}
+
+# E-mail facultatif (Resend), sans jamais inclure de secret ni de donnée : $1 objet, $2 texte, $3 motif au journal. 0 si accepté.
+courriel() {
+  [ -n "${BACKUP_ALERT_EMAIL:-}" ] && [ -n "${RESEND_API_KEY:-}" ] || return 1
   local corps code
-  corps=$(printf '{"from":"%s","to":["%s"],"subject":"[Wisal] Sauvegarde %s : %s","text":"La sauvegarde %s du serveur Wisal a rencontré un problème : %s.\\nConsulter /sauvegardes/journal.log ou les journaux du service « sauvegarde » dans Dokploy."}' \
-    "${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}" "$BACKUP_ALERT_EMAIL" "$STAMP" "$1" "$STAMP" "$1")
+  corps=$(printf '{"from":"%s","to":["%s"],"subject":"[Wisal] %s","text":"%s\\nConsulter /sauvegardes/journal.log ou les journaux du service « sauvegarde » dans Dokploy."}' \
+    "${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}" "$BACKUP_ALERT_EMAIL" "$1" "$2")
   # Le code HTTP est contrôlé : un refus (clé invalide, quota atteint) n'est pas une erreur pour curl
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$(pour_curl "$RESEND_API_KEY")" \
     | curl -sS -m 20 -o /dev/null -w '%{http_code}' --config - -X POST "$URL_ALERTE" -H 'Content-Type: application/json' -d "$corps" 2>/dev/null) || true
   case "$code" in
-    2??) log "alerte e-mail envoyée ($1)" ;;
-    *) log "alerte e-mail non envoyée (réponse HTTP ${code:-000} de Resend) : $1" ;;
+    2??) log "alerte e-mail envoyée ($3)" ;;
+    *) log "alerte e-mail non envoyée (réponse HTTP ${code:-000} de Resend) : $3"; return 1 ;;
   esac
+}
+
+# Occupation d'un disque en %, rien si illisible. Délai : un partage NFS qui ne répond plus bloquerait df sans fin
+occupation() { timeout -k 5 20 df -P "$1" 2>/dev/null | awk 'NR == 2 { v = $(NF - 1); sub(/%/, "", v); if (v ~ /^[0-9]+$/) print v }'; }
+
+# Disques : avertissement à 80 %, alerte à 90 %, un seul e-mail par jour pour les deux. /sauvegardes est un volume Docker :
+# df y donne l'occupation du disque du serveur qui porte Docker. /externe n'est mesuré que si le partage est monté.
+disques() {
+  local nom dossier pct pire=0 detail="" aujourdhui marque="$RACINE/.alerte-disque" objet
+  for nom in "disque du serveur" "stockage externe"; do
+    dossier="$RACINE"
+    if [ "$nom" = "stockage externe" ]; then dossier="$EXTERNE"; [ -f "$EXTERNE/.wisal-externe" ] || continue; fi
+    pct=$(occupation "$dossier") || true
+    if [ -z "$pct" ]; then log "$nom : occupation illisible"; continue; fi
+    log "$nom : $pct % occupés"
+    if [ "$pct" -ge 80 ]; then detail="$detail${detail:+, }$nom $pct %"; fi
+    if [ "$pct" -gt "$pire" ]; then pire="$pct"; fi
+  done
+  [ "$pire" -ge 80 ] || return 0
+  objet="Disque presque plein : $detail"; [ "$pire" -lt 90 ] || objet="Disque plein : $detail"
+  aujourdhui=$(date -u +%F)
+  [ "$(cat "$marque" 2>/dev/null)" != "$aujourdhui" ] || return 0
+  if courriel "$objet" "$objet. À 100 %, PostgreSQL et le site s'arrêtent. Marche à suivre : docs/09-deploiement.md, paragraphe 14.4." "$objet"; then echo "$aujourdhui" > "$marque"; fi
 }
 
 # Contrôle externe : appelé seulement après une réussite complète. L'adresse contient un identifiant : jamais journalisée.
@@ -89,6 +118,9 @@ echec() {
 trap 'echec $LINENO' ERR
 
 entier() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le "$3" ] || { log "$1 invalide : « $2 » (entier de 0 à $3)"; alerte "réglage invalide"; exit 1; }; }
+
+# --- Disques, d'abord : même si la sauvegarde est refusée ou échoue ensuite, et sans jamais l'empêcher
+disques 2>/dev/null || true
 
 # --- Contrôles préalables (rien n'est écrit tant qu'un réglage est faux)
 if [ -z "${BACKUP_RESTIC_PASSWORD:-}" ]; then

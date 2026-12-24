@@ -904,7 +904,7 @@ L'appel ne transmet aucune donnée de Wisal. S'il échoue, la sauvegarde reste v
 
 - **Journaux** : chaque service → onglet *Logs* (rotation 5 × 10 Mo par conteneur). *Monitoring* : mémoire et CPU.
 - **Supervision sur le serveur** : service `supervision` du Compose (détails ci-dessous, § 14.1 à 14.4).
-- **Sonde externe** (hors du serveur) : **obligatoire avant l'ouverture**, voir § 14.3 et § 13.9 ; et alerte disque à 80 % (§ 14.4).
+- **Sonde externe** (hors du serveur) : **obligatoire avant l'ouverture**, voir § 14.3 et § 13.9. **Disques** : alerte quotidienne à 80 et 90 % (§ 14.4).
 - **Mises à jour de Dokploy** : Web Server → *Updates* → lire les notes de version → mettre à jour **après un instantané netcup**, hors heures de pointe. Une fois par mois.
 - **Système** : correctifs de sécurité automatiques ; redémarrer après les mises à jour du noyau (`sudo reboot` après instantané), un dimanche matin : tous les services redémarrent seuls.
 
@@ -938,9 +938,10 @@ L'appel ne transmet aucune donnée de Wisal. S'il échoue, la sauvegarde reste v
 | Worker arrêté ou bloqué | `worker: ko` au plus 3 minutes après, code 200 | **worker**, après 5 échecs ; puis **api-pret** si un droit attend depuis plus de 5 minutes |
 | Message d'outbox refusé (10 essais) | `outbox_echecs: a_traiter`, code 200 | **droits**, après 5 échecs |
 | OpenFGA coupé | `openfga: ko`, code 200 (la lecture publique continue) ; si un droit attend depuis 5 minutes, aussi `outbox: en_retard`, code 503 | **openfga**, après 3 échecs, même sans droit en attente ; puis **api-pret** |
+| Disque du serveur ou Storage Space à 80 %, puis 90 % | rien : mesuré par le service `sauvegarde`, une fois par jour (§ 14.4) | e-mail « Disque presque plein », puis « Disque plein », un par jour au plus |
 | API arrêtée | pas de réponse | **api-interne**, **api-pret** ; **worker** et **droits** aussi après 5 minutes |
 
-**Pourquoi Gatus n'interroge pas OpenFGA, PostgreSQL et Redis lui-même** : ils sont sur le réseau `backend`, sans Internet, et Gatus a besoin d'Internet pour ses sondes publiques et ses e-mails. L'y brancher ouvrirait un chemin d'Internet vers les bases. L'API, qui y est déjà, les lit à chaque appel, une fois par minute : c'est une mesure directe, pas un symptôme. Ces alertes partent de Gatus par le SMTP de Resend et ne dépendent ni du worker, ni de PostgreSQL, ni de Redis. Si l'API est arrêtée en même temps, **api-interne** alerte. Non couvert : une base qui répond mais dont le disque est plein (§ 14.4).
+**Pourquoi Gatus n'interroge pas OpenFGA, PostgreSQL et Redis lui-même** : ils sont sur le réseau `backend`, sans Internet, et Gatus a besoin d'Internet pour ses sondes publiques et ses e-mails. L'y brancher ouvrirait un chemin d'Internet vers les bases. L'API, qui y est déjà, les lit à chaque appel, une fois par minute : c'est une mesure directe, pas un symptôme. Ces alertes partent de Gatus par le SMTP de Resend et ne dépendent ni du worker, ni de PostgreSQL, ni de Redis. Si l'API est arrêtée en même temps, **api-interne** alerte. Une base qui répond mais dont le disque se remplit est signalée autrement, une fois par jour (§ 14.4).
 
 **Redéploiement** : le worker s'annonce arrêté, puis attend que la nouvelle API soit saine et exécute une première tâche. Le seuil de 5 minutes couvre ce délai (1 à 2 minutes estimées, à mesurer). Une construction n'arrête rien : elle a lieu avant. La sonde `antivirus` vérifie que ClamAV accepte une connexion, pas qu'il analyse un fichier.
 
@@ -971,7 +972,15 @@ Gatus tourne **sur le serveur qu'il surveille**. Il ne voit donc pas : une **pan
 
 ### 14.4 Disque
 
-Gatus ne mesure pas le disque. `wisal-doctor` (§ 20) contrôle l'occupation du disque **quand on le lance**, sans alerte automatique : l'alerte disque à 80 % reste à mettre en place (point ouvert de la recette, § 17).
+Le service `sauvegarde` mesure les disques **chaque jour** au début de la sauvegarde (03:30 UTC), même si celle-ci est ensuite refusée ou échoue, et sans jamais l'empêcher (décision du 24/12/2026). **80 %** : avertissement « Disque presque plein ». **90 %** : alerte « Disque plein ». Un seul e-mail par jour, pour les deux disques, à `BACKUP_ALERT_EMAIL` ; s'il est refusé par Resend, nouvel essai au passage suivant. Les valeurs sont écrites chaque jour dans `/sauvegardes/journal.log`.
+
+| Mesuré | Comment | Limite |
+|---|---|---|
+| Disque du serveur | `df` sur `/sauvegardes`, volume Docker : occupation du disque qui porte Docker, donc aussi PostgreSQL, les fichiers, les images et les journaux | si Docker était un jour sur un autre disque que le système, celui du système ne serait pas vu |
+| Storage Space | `df` sur `/externe`, seulement si le partage est monté | la valeur est celle qu'annonce le serveur NFS de netcup : à comparer une fois au panneau CCP |
+| **Non mesurés** | second stockage S3 ; nombre de fichiers (inodes) ; un remplissage en quelques heures, entre deux passages | `wisal-doctor` (§ 20) à la demande |
+
+**Que faire** : sur le serveur, `df -h /` puis `docker system df`. À libérer dans l'ordre : images inutilisées (`docker image prune -a`, en sachant que l'image gardée pour `--revenir` part aussi), bases `*_avant_*` d'une restauration terminée (`wisal-restauration purger`), cache du site. Storage Space : baisser `BACKUP_KEEP_MONTHLY`, ou l'agrandir. Ne jamais supprimer un fichier de `/var/lib/docker` à la main.
 
 ### 14.5 Images externes et processeurs (chaque mois)
 
@@ -1056,7 +1065,7 @@ Validés hors serveur : syntaxe et contenu du compose (`docker compose config`),
 - [ ] **Obligatoire** : contrôle externe des sauvegardes (`BACKUP_PING_URL`, § 13.9), au vert
 - [ ] Liste d'exploitation du § 11.4 suivie jusqu'à l'étape 14 (partenaires saisis avant le site)
 - [ ] Restauration complète répétée en recette (§ 13.4), durée notée
-- [ ] Alerte disque
+- [ ] Disques : `grep -E 'disque du serveur|stockage externe' /sauvegardes/journal.log` donne les mêmes valeurs que `df -h` sur le serveur et que le panneau CCP (§ 14.4)
 - [ ] Déclaration CNDP (transfert vers l'Allemagne) ; numéros des récépissés CNDP ajoutés à la politique de confidentialité ; ICE et IF renseignés (Paramètres › Société et contact) ; relecture d'avocat (points prioritaires : `wisal-backend/docs/legal/NOTE-VALIDATION.md`)
 - [ ] Paiement CMI passé en production (section 8.6) : paiement réel puis remboursement
 - [ ] Durée de conservation du journal des e-mails validée par le conseil (Paramètres → `emails.retentionMonths`, 12 mois par défaut)
