@@ -65,16 +65,32 @@ option_env() { if [[ $ENV_NOM == recette ]]; then echo ' --recette'; fi; }
 actualiser_main() {
   git -C "$RACINE" fetch -q origin main 2>/dev/null || { erreur "impossible de lire origin/main de wisal-deploy (git fetch)"; exit 1; }
 }
-ecrire() {
-  local v; v="$(variable "$1")"
-  local tmp; tmp="$(mktemp)"
-  awk -v cle="$v" -v val="$2" 'BEGIN { FS = OFS = "=" } $1 == cle { print cle "=" val; next } { print }' "$FICHIER" >"$tmp" && cat "$tmp" >"$FICHIER"
-  rm -f "$tmp"
+# Écrit les 3 versions (API, site, admin) d'un seul coup : à côté, relues, puis renommées. Une coupure laisse l'ancien
+# fichier ou le nouveau, jamais un mélange de versions qui n'ont pas été essayées ensemble.
+ecrire_versions() {
+  local tmp; tmp="$(mktemp "$FICHIER.XXXXXX")" || { erreur "écriture impossible dans $RACINE"; exit 1; }
+  if cp -p "$FICHIER" "$tmp" && awk -v b="$(variable backend)" -v vb="$1" -v f="$(variable front)" -v vf="$2" -v a="$(variable admin)" -v va="$3" \
+      'BEGIN { FS = "="; v[b] = vb; v[f] = vf; v[a] = va } $1 in v { print $1 "=" v[$1]; next } { print }' "$FICHIER" >"$tmp" \
+    && [[ "$(grep -cE "^WISAL_(BACKEND|FRONT|ADMIN)_VERSION=($1|$2|$3)\$" "$tmp")" == 3 ]] && mv -f "$tmp" "$FICHIER"; then return 0; fi
+  rm -f "$tmp"; erreur "écriture de $FICHIER_NOM impossible : fichier laissé tel quel"; exit 1
 }
 sha_valide() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 # En cas d'erreur HTTP (404…), « gh api » écrit le corps JSON de l'erreur sur la sortie standard, même avec --jq :
 # on ne le renvoie jamais à l'appelant (sinon une branche absente passait pour un SHA « {"message":… »).
-api() { local sortie; sortie="$(gh api "$@" 2>/dev/null)" || return 1; [[ -z "$sortie" ]] || printf '%s\n' "$sortie"; }
+# Code 4 : GitHub a répondu que l'élément n'existe pas (404, 422). Code 1 : pas de réponse utilisable (réseau, session gh
+# expirée, droits, panne) ; ne jamais en conclure qu'une branche ou un commit est absent.
+api() {
+  local sortie journal code=0; journal="$(mktemp)"
+  sortie="$(gh api "$@" 2>"$journal")" || code=1
+  if [[ $code != 0 ]] && grep -qE 'HTTP (404|422)' "$journal"; then code=4; fi
+  rm -f "$journal"
+  if [[ $code == 0 && -n "$sortie" ]]; then printf '%s\n' "$sortie"; fi
+  return $code
+}
+injoignable() { # $1 dépôt lu, $2 ce qui n'a pas été changé
+  erreur "GitHub ne répond pas pour $1 (réseau, session gh expirée ou panne). $2 Vérifier avec « gh auth status », puis relancer la même commande"
+  exit 1
+}
 
 # Les 3 versions d'un état du fichier (commit), sur une ligne ; vide si l'état est illisible ou incomplet
 trois() {
@@ -104,10 +120,13 @@ verifier_fichier() {
   done
 }
 
-# SHA actuel de la branche d'environnement sur GitHub (vide si la branche n'existe pas encore)
+# SHA actuel d'une branche sur GitHub ($2, par défaut celle de l'environnement) ; vide si elle n'existe pas encore, code 1 si
+# GitHub ne répond pas
 sha_branche() {
-  local s; s="$(api "repos/$PROPRIETAIRE/$(depot "$1")/git/ref/heads/$BRANCHE" --jq .object.sha || true)"
-  if sha_valide "$s"; then echo "$s"; fi
+  local s code=0; s="$(api "repos/$PROPRIETAIRE/$(depot "$1")/git/ref/heads/${2:-$BRANCHE}" --jq .object.sha)" || code=$?
+  [[ $code != 4 ]] || return 0
+  sha_valide "$s" || return 1
+  echo "$s"
 }
 
 cmd_etat() {
@@ -115,7 +134,7 @@ cmd_etat() {
   echo "Environnement : $ENV_NOM (fichier $FICHIER_NOM, branche « $BRANCHE »)"
   local a ok=1 voulu actuel refus
   for a in "${APPLIS[@]}"; do
-    voulu="$(lire "$a")"; actuel="$(sha_branche "$a")"
+    voulu="$(lire "$a")"; actuel="$(sha_branche "$a")" || injoignable "$(depot "$a")" "État inconnu, rien n'a été changé."
     if [[ "$actuel" == "$voulu" ]]; then echo "✔ $(depot "$a") : ${voulu:0:12} (branche à jour)"
     elif [[ -z "$actuel" ]]; then echo "✘ $(depot "$a") : branche « $BRANCHE » absente → bash scripts/versions.sh publier$(option_env)"; ok=0
     else echo "✘ $(depot "$a") : fichier ${voulu:0:12}, branche ${actuel:0:12} → bash scripts/versions.sh publier$(option_env)"; ok=0; fi
@@ -131,7 +150,7 @@ version_recette() { git -C "$RACINE" show origin/main:versions-recette.env 2>/de
 
 cmd_proposer() {
   verifier_gh; verifier_fichier; actualiser_main; exiger_a_jour
-  local a ref sha ancien change=0
+  local a ref sha ancien change=0 code publiee inchange="$FICHIER_NOM n'a pas été modifié."
   # bash 3.2 (macOS) : pas de tableau associatif, une variable ref_<appli> par application
   # shellcheck disable=SC2034  # lues par indirection (${!nom})
   local ref_backend=main ref_front=main ref_admin=main nom non_essayees=""
@@ -141,7 +160,8 @@ cmd_proposer() {
     # poste, qui peut contenir un essai non publié
     for a in "${APPLIS[@]}"; do
       sha="$(version_recette "$a")"; sha_valide "$sha" || { erreur "versions-recette.env de main : $(variable "$a") illisible"; exit 1; }
-      if [[ "$(api "repos/$PROPRIETAIRE/$(depot "$a")/git/ref/heads/recette" --jq .object.sha || true)" != "$sha" ]]; then
+      publiee="$(sha_branche "$a" recette)" || injoignable "$(depot "$a")" "$inchange"
+      if [[ "$publiee" != "$sha" ]]; then
         erreur "$(depot "$a") : la recette de main (${sha:0:12}) n'est pas celle qui est publiée : bash scripts/versions.sh publier --recette, Deploy et essai en recette, puis recommencer"; exit 1
       fi
       printf -v "ref_$a" '%s' "$sha"
@@ -153,15 +173,23 @@ cmd_proposer() {
     [[ "$arg" =~ ^(backend|front|admin)=(.+)$ ]] || { erreur "argument attendu : backend=REF, front=REF ou admin=REF (reçu : $arg)"; exit 2; }
     printf -v "ref_${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
   done
+  # Les 3 commits d'abord, l'écriture ensuite
+  local -a cibles=() anciennes=()
   for a in "${APPLIS[@]}"; do
-    nom="ref_$a"; ref="${!nom}"
-    if [[ -z "$ref" ]]; then echo "= $(depot "$a") : laissé tel quel ($(lire "$a" | cut -c1-12))"; continue; fi
-    sha="$(api "repos/$PROPRIETAIRE/$(depot "$a")/commits/$ref" --jq .sha || true)"
-    sha_valide "$sha" || { erreur "$(depot "$a") : « $ref » introuvable sur GitHub"; exit 1; }
-    ancien="$(lire "$a")"
-    if [[ "$sha" == "$ancien" ]]; then echo "= $(depot "$a") : inchangé (${sha:0:12})"
+    nom="ref_$a"; ref="${!nom}"; ancien="$(lire "$a")"; anciennes+=("$ancien")
+    if [[ -z "$ref" ]]; then cibles+=("$ancien"); continue; fi
+    code=0; sha="$(api "repos/$PROPRIETAIRE/$(depot "$a")/commits/$ref" --jq .sha)" || code=$?
+    [[ $code != 4 ]] || { erreur "$(depot "$a") : « $ref » introuvable sur GitHub"; exit 1; }
+    sha_valide "$sha" || injoignable "$(depot "$a")" "$inchange"
+    cibles+=("$sha")
+  done
+  if [[ "${cibles[*]}" != "${anciennes[*]}" ]]; then ecrire_versions "${cibles[@]}"; change=1; fi
+  local i=-1
+  for a in "${APPLIS[@]}"; do
+    i=$((i + 1)); nom="ref_$a"; ref="${!nom}"; sha="${cibles[$i]}"; ancien="${anciennes[$i]}"
+    if [[ -z "$ref" ]]; then echo "= $(depot "$a") : laissé tel quel (${sha:0:12})"
+    elif [[ "$sha" == "$ancien" ]]; then echo "= $(depot "$a") : inchangé (${sha:0:12})"
     else
-      ecrire "$a" "$sha"; change=1
       echo "→ $(depot "$a") : ${ancien:0:12} → ${sha:0:12} ($ref)"
       echo "    changements : https://github.com/$PROPRIETAIRE/$(depot "$a")/compare/$ancien...$sha"
     fi
@@ -241,7 +269,7 @@ cmd_pr() {
   fi
   rm -f "$index"
   branche="versions/$ENV_NOM-$(date -u +%Y%m%d-%H%M%S)-${commit:0:7}"  # deux PR dans la même seconde : deux branches
-  git -C "$RACINE" push -q origin "$commit:refs/heads/$branche" || { erreur "envoi de la branche $branche refusé"; exit 1; }
+  git -C "$RACINE" push -q origin "$commit:refs/heads/$branche" || { erreur "envoi de la branche $branche impossible (réseau ou droits) : aucune PR ouverte, $FICHIER_NOM garde vos versions ; relancer la même commande"; exit 1; }
   # Le contenu est sur GitHub : le fichier local reprend l'état commité, sinon le « git pull » d'après la fusion serait refusé
   git -C "$RACINE" checkout -q HEAD -- "$FICHIER_NOM"
   url="$(gh pr create --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --base main --head "$branche" --title "$titre" --body "$corps")" || {
@@ -253,6 +281,16 @@ cmd_pr() {
   echo "  3. git pull && bash scripts/versions.sh publier$(option_env)"
   echo "Urgence seulement (site en panne, contrôles bloqués) : gh pr merge $url --merge --admin, puis l'étape 3 (docs/09 § 12)."
   echo "VERSIONS_PR_OUVERTE"
+}
+
+# Trois dépôts, donc trois écritures : GitHub ne sait pas les faire en une fois. Si l'une échoue, dire où on en est.
+publication_coupee() { # $1 rang de l'application en échec, $2 raison
+  local i=0 a faites="" reste=""
+  for a in "${APPLIS[@]}"; do if [[ $i -lt $1 ]]; then faites="$faites $(depot "$a")"; else reste="$reste $(depot "$a")"; fi; i=$((i + 1)); done
+  erreur "$2"
+  erreur "publication incomplète. Déjà placée(s) :${faites:- aucune}. Pas encore :$reste"
+  erreur "Ne cliquer sur aucun Deploy : relancer « bash scripts/versions.sh publier$(option_env) », qui termine sans refaire ce qui est fait"
+  exit 1
 }
 
 cmd_publier() {
@@ -273,7 +311,8 @@ cmd_publier() {
   for a in "${APPLIS[@]}"; do
     dep="$(depot "$a")"; sha="$(lire "$a")"
     if [[ $ENV_NOM == production ]]; then
-      local statut; statut="$(api "repos/$PROPRIETAIRE/$dep/compare/main...$sha" --jq .status || true)"
+      local statut code=0; statut="$(api "repos/$PROPRIETAIRE/$dep/compare/main...$sha" --jq .status)" || code=$?
+      [[ $code != 1 ]] || injoignable "$dep" "Rien n'a été publié."
       if [[ "$statut" != identical && "$statut" != behind ]]; then
         erreur "$dep : ${sha:0:12} n'est pas un commit de main (statut « ${statut:-introuvable} ») : la production ne reçoit que du code fusionné"; refus=1; continue
       fi
@@ -285,9 +324,15 @@ cmd_publier() {
   done
   [[ $refus == 0 ]] || { erreur "rien n'a été publié"; exit 1; }
   # 3. Placement des branches d'environnement (déplacement forcé : un retour arrière recule la branche)
-  local actuel; local -a changes=()
+  # Leur état est lu en entier avant la première écriture : une lecture en échec ne passe pas pour une branche absente
+  local actuel; local -a changes=() actuels=()
   for a in "${APPLIS[@]}"; do
-    dep="$(depot "$a")"; sha="$(lire "$a")"; actuel="$(sha_branche "$a")"
+    actuel="$(sha_branche "$a")" || injoignable "$(depot "$a")" "Rien n'a été publié."
+    actuels+=("$actuel")
+  done
+  local i=-1
+  for a in "${APPLIS[@]}"; do
+    i=$((i + 1)); dep="$(depot "$a")"; sha="$(lire "$a")"; actuel="${actuels[$i]}"
     if [[ "$actuel" == "$sha" ]]; then echo "= $dep : branche « $BRANCHE » déjà sur ${sha:0:12}"; continue; fi
     if [[ $SIMULATION == 1 ]]; then
       if [[ -z "$actuel" ]]; then echo "→ $dep : créerait la branche « $BRANCHE » sur $sha"
@@ -296,10 +341,10 @@ cmd_publier() {
     fi
     if [[ -z "$actuel" ]]; then
       api -X POST "repos/$PROPRIETAIRE/$dep/git/refs" -f "ref=refs/heads/$BRANCHE" -f "sha=$sha" >/dev/null \
-        || { erreur "$dep : création de la branche « $BRANCHE » refusée (droits du compte gh ?)"; exit 1; }
+        || publication_coupee "$i" "$dep : création de la branche « $BRANCHE » impossible (réseau, ou droits du compte gh)"
     else
       api -X PATCH "repos/$PROPRIETAIRE/$dep/git/refs/heads/$BRANCHE" -f "sha=$sha" -F force=true >/dev/null \
-        || { erreur "$dep : déplacement de la branche « $BRANCHE » refusé (règle de protection ?)"; exit 1; }
+        || publication_coupee "$i" "$dep : déplacement de la branche « $BRANCHE » impossible (réseau, ou règle de protection)"
     fi
     echo "✔ $dep : branche « $BRANCHE » → ${sha:0:12}"; changes+=("$a")
   done
@@ -310,7 +355,7 @@ cmd_publier() {
   fi
   if [[ ${#changes[@]} == 0 ]]; then echo "Branches déjà à jour : rien à redéployer."; echo "VERSIONS_PUBLIEES"; return 0; fi
   local suf=""; [[ $ENV_NOM == recette ]] && suf="-test"
-  local compose=wisal; [[ $ENV_NOM == recette ]] && compose=wisal-recette
+  local deja="" compose=wisal; [[ $ENV_NOM == recette ]] && compose=wisal-recette
   # Ordre de mise en ligne : API et worker (avec les migrations), puis l'admin, puis le site
   echo "À faire maintenant dans Dokploy, dans cet ordre (un à la fois, attendre « Done ») :"
   for a in backend admin front; do
@@ -321,6 +366,8 @@ cmd_publier() {
       admin) echo "  - Application « wisal-admin$suf » → Deploy" ;;
     esac
   done
+  for a in "${APPLIS[@]}"; do [[ " ${changes[*]} " == *" $a "* ]] || deja="$deja $(depot "$a")"; done
+  [[ -z "$deja" ]] || echo "Branche déjà à jour avant cette commande :$deja. À déployer aussi si une publication précédente avait été coupée (sur le serveur, « wisal-doctor --seulement services » compare ce qui tourne à versions.env)."
   echo "Puis : bash scripts/wisal-doctor.sh --depuis-mon-poste https://$([[ $ENV_NOM == recette ]] && echo test.)wisal.ma"
   echo "VERSIONS_PUBLIEES"
 }
@@ -361,7 +408,7 @@ cmd_retour() {
   # Les versions seulement : les commentaires du fichier restent ceux d'aujourd'hui
   # shellcheck disable=SC2086
   set -- $etat
-  for a in "${APPLIS[@]}"; do ecrire "$a" "$1"; shift; done
+  ecrire_versions "$@"
   git -C "$RACINE" --no-pager diff --no-color origin/main -- "$FICHIER_NOM" | grep -E '^[-+]WISAL_' || true
   echo "✔ $FICHIER_NOM remis à l'état de ${cible:0:12} sur cet ordinateur (rien n'est encore envoyé)."
   echo "Étapes suivantes : bash scripts/versions.sh pr$(option_env), fusionner la PR, git pull, bash scripts/versions.sh publier$(option_env), puis Deploy dans Dokploy."

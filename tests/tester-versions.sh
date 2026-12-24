@@ -42,6 +42,11 @@ while [[ $# -gt 0 ]]; do
     *) chemin="$1"; shift ;;
   esac
 done
+# Réseau coupé après N appels ($E/coupure) : ni réponse, ni code HTTP, comme le vrai gh
+if [[ -f "$E/coupure" ]]; then
+  reste="$(cat "$E/coupure")"; [[ $reste -gt 0 ]] || { echo "error connecting to api.github.com" >&2; exit 1; }
+  echo $((reste - 1)) >"$E/coupure"
+fi
 echo "$methode $chemin ${champs[*]}" >>"$E/journal"
 val() { local c; for c in "${champs[@]}"; do [[ "$c" == "$1="* ]] && echo "${c#*=}"; done; }
 # Comme le vrai gh (2.x) : sur une erreur HTTP, corps JSON de l'erreur sur la sortie STANDARD (même avec --jq),
@@ -255,6 +260,41 @@ V publier >"$TMP/pub9" 2>&1; [[ $? == 1 ]] && grep -q 'commit complet' "$TMP/pub
 V inconnu >/dev/null 2>&1; [[ $? == 2 ]]; verifier $? "action inconnue : code 2"
 bash -n "$SOURCE/scripts/versions.sh"; verifier $? "syntaxe bash"
 grep -qE 'declare -A|mapfile|readarray|\$\{[a-z_]+,,\}' "$SOURCE/scripts/versions.sh"; [[ $? == 1 ]]; verifier $? "compatible bash 3.2 (macOS) : ni tableau associatif ni mapfile"
+
+echo "GitHub injoignable, au début ou en route"
+for a in backend:$A1:$A2 front:$B1:$B2 admin:$C1:$X; do IFS=: read -r a v n <<<"$a"
+  sed -i.bak "s/^\(WISAL_$(tr '[:lower:]' '[:upper:]' <<<"$a")_VERSION\)=.*/\1=$v/" "$D/versions.env"; rm -f "$D/versions.env.bak"
+  commit "$a" main "$n"; sur_main "$a" "$n"; ci "$a" "$n"
+done
+livrer; cp "$D/versions.env" "$TMP/avant"
+coupe() { echo "$1" >"$E/coupure"; shift; V "$@" >"$TMP/coupe" 2>&1; code=$?; rm -f "$E/coupure"; }  # $1 : appels réussis avant la coupure
+injoignable() { [[ $code == 1 ]] && grep -q 'GitHub ne répond pas' "$TMP/coupe"; }
+coupe 2 proposer; injoignable && cmp -s "$TMP/avant" "$D/versions.env"; verifier $? "proposer, coupure à la troisième application : versions.env intact, jamais un mélange (H1)"
+cp "$TMP/avant" "$D/versions.env"
+coupe 0 proposer front=main; injoignable && ! grep -q introuvable "$TMP/coupe"; verifier $? "proposer sans GitHub : message propre, pas « introuvable » (H2)"
+for a in backend front admin; do lu="$(sed -n "s/^WISAL_$(tr '[:lower:]' '[:upper:]' <<<"$a")_VERSION=//p" "$D/versions-recette.env")"; echo "$lu" >"$E/refs/wisal-${a}_recette"; done
+for n in 0 2 4; do
+  coupe $n proposer --depuis-recette; injoignable && ! grep -q 'publier --recette' "$TMP/coupe" && cmp -s "$TMP/avant" "$D/versions.env"
+  verifier $? "proposer --depuis-recette, coupure après $n appels : message propre, versions.env intact (H2)"; cp "$TMP/avant" "$D/versions.env"
+done
+coupe 0 etat; injoignable && ! grep -q absente "$TMP/coupe"; verifier $? "etat sans GitHub : aucune branche dite absente"
+V proposer >/dev/null 2>&1; livrer
+for a in backend:$A1 front:$B1 admin:$C1; do echo "${a#*:}" >"$E/refs/wisal-${a%%:*}_production"; done
+n=$(nb_ecritures); coupe 0 publier; injoignable && [[ $(nb_ecritures) == "$n" ]] && ! grep -q "n'est pas un commit de main" "$TMP/coupe"; verifier $? "publier sans GitHub : message propre, rien d'écrit"
+# 3 contrôles par application, puis la lecture des 3 branches : coupure pendant celle-ci
+coupe 10 publier; injoignable && [[ $(nb_ecritures) == "$n" ]]; verifier $? "publier, coupure à la lecture des branches : aucune branche touchée, aucune prise pour absente"
+coupe 13 publier; [[ $code == 1 && $(branche backend production) == "$A2" && $(branche front production) == "$B1" ]] && grep -q 'Déjà placée(s) : wisal-backend' "$TMP/coupe" && grep -q 'Pas encore : wisal-front wisal-admin' "$TMP/coupe" && grep -q 'Ne cliquer sur aucun Deploy' "$TMP/coupe"
+verifier $? "publier, coupure entre deux branches : dit lesquelles sont placées, et de ne rien déployer"
+V publier >"$TMP/coupe" 2>&1 && [[ $(branche backend production) == "$A2" && $(branche front production) == "$B2" && $(branche admin production) == "$X" ]] && grep -q 'déjà à jour avant cette commande : wisal-backend. À déployer aussi' "$TMP/coupe"; verifier $? "publier relancé : termine, et rappelle de déployer l'API placée avant la coupure"
+# Écriture interrompue : « awk » échoue au 2e appel, puis dès le 1er
+mkdir -p "$TMP/awk"
+# shellcheck disable=SC2016  # script écrit tel quel
+printf '#!/bin/sh\nn=$(cat "%s/n"); echo $((n + 1)) >"%s/n"; [ "$n" -lt "$(cat "%s/max")" ] || exit 2\nexec %s "$@"\n' "$TMP/awk" "$TMP/awk" "$TMP/awk" "$(command -v awk)" >"$TMP/awk/awk"; chmod +x "$TMP/awk/awk"
+melange() { echo 1 >"$TMP/awk/n"; echo "$1" >"$TMP/awk/max"; cp "$D/versions.env" "$TMP/avant"; (cd "$D" && PATH="$TMP/awk:$PATH" bash scripts/versions.sh retour) >"$TMP/coupe" 2>&1; code=$?; }
+melange 2; [[ $code == 0 ]] && grep -q "BACKEND_VERSION=$A1" "$D/versions.env" && grep -q "FRONT_VERSION=$B1" "$D/versions.env" && grep -q "ADMIN_VERSION=$C1" "$D/versions.env"; verifier $? "retour : les trois versions sont écrites d'un seul coup"
+git -C "$D" checkout -q -- versions.env
+melange 1; [[ $code == 1 ]] && cmp -s "$TMP/avant" "$D/versions.env" && ! grep -q VERSIONS_RETOUR_OK "$TMP/coupe" && ! compgen -G "$D/versions.env.*" >/dev/null; verifier $? "retour : écriture impossible → échec, fichier intact, aucun reste"
+git -C "$D" checkout -q -- versions.env
 
 echo "Préparer l'API sur le serveur (preparer-api.sh, faux Docker)"
 P="$TMP/docker"; mkdir -p "$P/bin"
