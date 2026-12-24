@@ -256,19 +256,25 @@ def ecarts_supervision(s, conf, texte_conf, dockerfile_txt):
         e.append("sonde de disponibilité de l'API (http://api:4000/health/ready) absente")
     if not ("[STATUS] == 200" in cond_pret and "[BODY].status == ok" in cond_pret and any(c.startswith("[RESPONSE_TIME] <") for c in cond_pret)):
         e.append("sonde api-pret : conditions code 200, [BODY].status == ok et temps de réponse attendues")
-    if {"type": "email"} not in (pret.get("alerts") or []):
+    # Une condition par dépendance : l'e-mail de Gatus liste les conditions en échec, donc nomme PostgreSQL, Redis ou l'outbox
+    absentes = [k for k in ("database", "redis", "outbox") if f"[BODY].checks.{k} == ok" not in cond_pret]
+    if absentes:
+        e.append(f"sonde api-pret : dépendances non nommées dans l'alerte : {absentes}")
+    if not any(a.get("type") == "email" and a.get("description") for a in pret.get("alerts") or []):
         e.append("sonde api-pret : alerte e-mail absente")
     # Worker, droits non appliqués (A09-4, E9) et antivirus (A11-11). « == ok » : un état absent, inconnu ou illisible est une
     # panne. Seuil d'alerte : plus long que la coupure d'un redéploiement, où le worker ne démarre qu'après l'API.
-    for nom, url, conditions in (
-            ("worker", "http://api:4000/health/ready", ["[BODY].checks.worker == ok"]),
-            ("droits", "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs == ok"]),
-            ("antivirus", "tcp://clamav:3310", ["[CONNECTED] == true"])):
+    # OpenFGA : lu par l'API, qui est sur le réseau des bases ; Gatus n'y est pas et ne doit pas y être.
+    for nom, seuil, url, conditions in (
+            ("openfga", 3, "http://api:4000/health/ready", ["[BODY].checks.openfga == ok"]),
+            ("worker", 5, "http://api:4000/health/ready", ["[BODY].checks.worker == ok"]),
+            ("droits", 5, "http://api:4000/health/ready", ["[BODY].checks.outbox_echecs == ok"]),
+            ("antivirus", 5, "tcp://clamav:3310", ["[CONNECTED] == true"])):
         x = sondes.get(nom) or {}
         if x.get("url") != url or x.get("conditions") != conditions:
             e.append(f"sonde {nom} : adresse {url} et conditions {conditions} attendues")
-        if min([a.get("failure-threshold", 3) for a in x.get("alerts") or []] or [0]) < 5:
-            e.append(f"sonde {nom} : seuil d'au moins 5 échecs attendu (redéploiement)")
+        if min([a.get("failure-threshold", 3) for a in x.get("alerts") or []] or [0]) < seuil:
+            e.append(f"sonde {nom} : seuil d'au moins {seuil} échecs attendu (redéploiement)")
         if not any(a.get("type") == "email" and a.get("description") for a in x.get("alerts") or []):
             e.append(f"sonde {nom} : alerte e-mail avec consigne absente")
     fournies = set(env) | {"PATH", "HOME"}
@@ -308,11 +314,13 @@ alterations = {
     "sonde /health/ready retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "api-pret"]),
     "sonde /health/ready sans contrôle du corps": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(
         conditions=["[STATUS] == 200", "[RESPONSE_TIME] < 2000"]),
-    "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").pop("alerts"),
+    "sonde /health/ready sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret").update(alerts=[]),
     "sonde du worker muette si l'état manque": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker").update(
         conditions=["[BODY].checks.worker != ko"]),
     "alerte du worker à chaque redéploiement": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "worker")["alerts"][0].update(
         {"failure-threshold": 2}),
+    "PostgreSQL non nommé dans l'alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "api-pret")["conditions"].remove("[BODY].checks.database == ok"),
+    "sonde d'OpenFGA retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "openfga"]),
     "sonde des droits retirée": lambda s, c: c.update(endpoints=[x for x in c["endpoints"] if x["name"] != "droits"]),
     "sonde de l'antivirus sans alerte": lambda s, c: next(x for x in c["endpoints"] if x["name"] == "antivirus").pop("alerts"),
 }

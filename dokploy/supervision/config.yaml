@@ -109,6 +109,7 @@ endpoints:
   # Disponibilité réelle de l'API : base (select 1), Redis (PING) et retard de l'outbox OpenFGA (worker arrêté ?).
   # 503 si l'une échoue ; réponse sans détail sensible : {"status":"ok|degraded","checks":{…:"ok|ko|en_retard"}}.
   # Chaque vérification est bornée à 1 s côté API (HEALTH_CHECK_TIMEOUT_MS), en parallèle : 2 s laissent de la marge.
+  # Une condition par dépendance : l'e-mail d'alerte liste celles qui échouent, il nomme donc PostgreSQL, Redis ou l'outbox.
   # Seuil de retard de l'outbox : HEALTH_OUTBOX_MAX_LAG_S de l'API (300 s par défaut). Décision du 22/12/2026.
   - name: api-pret
     group: interne
@@ -117,9 +118,26 @@ endpoints:
     conditions:
       - "[STATUS] == 200"
       - "[BODY].status == ok"
+      - "[BODY].checks.database == ok"
+      - "[BODY].checks.redis == ok"
+      - "[BODY].checks.outbox == ok"
       - "[RESPONSE_TIME] < 2000"
     alerts:
       - type: email
+        description: "L'API répond, mais une dépendance manque : voir les conditions en échec (database = PostgreSQL, redis, outbox = droits en retard). Dokploy, Compose, Logs du service cité. Voir docs/09-deploiement.md § 14.1."
+
+  # OpenFGA coupé bloque toutes les actions protégées, même sans droit en attente. État lu par l'API avec sa propre clé :
+  # Gatus a accès à Internet et n'est donc pas sur le réseau interne des bases, où vit OpenFGA (aucun port ailleurs).
+  # Demande l'API qui expose « openfga » dans /health/ready ; avec une API plus ancienne, cette sonde reste rouge.
+  - name: openfga
+    group: interne
+    url: "http://api:4000/health/ready"
+    interval: 1m
+    conditions:
+      - "[BODY].checks.openfga == ok"
+    alerts:
+      - type: email
+        description: "Le moteur des autorisations ne répond pas à l'API : toutes les actions protégées sont refusées. Dokploy, Compose, Logs du service openfga, puis Restart. Voir docs/09-deploiement.md § 14.1."
 
   # Worker et droits d'accès non appliqués : états d'information de /health/ready, sans effet sur son code HTTP. « == ok »
   # depuis le 24/12/2026 (l'API de main les expose) : un état absent ou illisible est une panne, jamais un vert par défaut.
