@@ -132,13 +132,15 @@ sha_branche() {
 cmd_etat() {
   verifier_gh; verifier_fichier
   echo "Environnement : $ENV_NOM (fichier $FICHIER_NOM, branche « $BRANCHE »)"
-  local a ok=1 voulu actuel refus
+  local a ok=1 voulu actuel refus code
   for a in "${APPLIS[@]}"; do
     voulu="$(lire "$a")"; actuel="$(sha_branche "$a")" || injoignable "$(depot "$a")" "État inconnu, rien n'a été changé."
     if [[ "$actuel" == "$voulu" ]]; then echo "✔ $(depot "$a") : ${voulu:0:12} (branche à jour)"
     elif [[ -z "$actuel" ]]; then echo "✘ $(depot "$a") : branche « $BRANCHE » absente → bash scripts/versions.sh publier$(option_env)"; ok=0
     else echo "✘ $(depot "$a") : fichier ${voulu:0:12}, branche ${actuel:0:12} → bash scripts/versions.sh publier$(option_env)"; ok=0; fi
-    refus="$(refus_ci "$(depot "$a")" "$voulu")"
+    code=0; refus="$(refus_ci "$(depot "$a")" "$voulu")" || code=$?
+    [[ $code != 1 ]] || injoignable "$(depot "$a")" "Contrôles non lus, rien n'a été changé."
+    [[ $code != 4 ]] || refus="commit introuvable dans ce dépôt"
     [[ -z "$refus" ]] || echo "⚠ $(depot "$a") : ${voulu:0:12} non publiable en l'état, $refus"
   done
   echo "ℹ Branches GitHub seulement. Ce qui tourne vraiment se vérifie sur le serveur : wisal-doctor, section « Services »."
@@ -213,9 +215,9 @@ refus_ci() {
   local dep="$1" sha="$2" controles statuts nom appli etat rouges="" attente="" verts="|" locale=0 manquants=""
   controles="$(api --paginate "repos/$PROPRIETAIRE/$dep/commits/$sha/check-runs?per_page=100" \
     --jq '.check_runs[] | [.name, .app.slug, (if .status == "completed" then .conclusion else "en_cours" end)] | @tsv')" \
-    || { echo "contrôles illisibles sur GitHub"; return 0; }
+    || return $?
   statuts="$(api "repos/$PROPRIETAIRE/$dep/commits/$sha/status?per_page=100" --jq '.statuses[] | [.context, .state] | @tsv')" \
-    || { echo "statuts illisibles sur GitHub"; return 0; }
+    || return $?
   while IFS=$'\t' read -r nom appli etat; do
     [[ -n "$nom" ]] || continue
     case "$etat" in
@@ -242,14 +244,44 @@ refus_ci() {
   [[ -z "$attente" ]] || echo "encore en cours :$attente"
 }
 
+# Cherche une branche versions/… déjà envoyée, partie du fichier actuel de main : une commande précédente a pu échouer
+# entre l'envoi et l'ouverture de la PR. Remplit ATTENTE (branche, « » si aucune) et URL_PR (« » si sa PR reste à ouvrir).
+# $1 : fichier voulu (objet git), ou « » pour toute branche qui changerait le fichier de main
+chercher_attente() {
+  local ref b base voulu etat code espace="refs/remotes/origin/versions/$ENV_NOM-"
+  ATTENTE=""; URL_PR=""
+  git -C "$RACINE" fetch -q --prune origin "+refs/heads/versions/$ENV_NOM-*:${espace}*" 2>/dev/null || { erreur "impossible de lire les branches déjà envoyées de wisal-deploy (git fetch). Aucune PR ouverte, $FICHIER_NOM intact : relancer la même commande"; exit 1; }
+  base="$(git -C "$RACINE" rev-parse "origin/main:$FICHIER_NOM")"
+  while IFS= read -r ref; do
+    [[ -n "$ref" ]] || continue
+    voulu="$(git -C "$RACINE" rev-parse -q --verify "$ref:$FICHIER_NOM")" || continue
+    [[ "$voulu" == "${1:-$voulu}" && "$voulu" != "$base" ]] || continue
+    [[ "$(git -C "$RACINE" rev-parse -q --verify "$ref^:$FICHIER_NOM")" == "$base" ]] || continue
+    b="${ref#refs/remotes/origin/}"; code=0
+    etat="$(gh pr list --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --head "$b" --state all --json state,url --jq '.[] | [.state, .url] | @tsv' 2>/dev/null)" || code=1
+    [[ $code == 0 ]] || injoignable "$DEPOT_DEPLOIEMENT" "La branche $b est envoyée, sa PR n'a pas pu être cherchée."
+    if [[ "$etat" == *OPEN* ]]; then URL_PR="$(sed -n 's/^OPEN[[:space:]]*//p' <<<"$etat" | head -n 1)"
+    elif [[ -n "$etat" ]]; then continue; fi   # PR fermée ou fusionnée : décision déjà prise
+    ATTENTE="$b"; return 0
+  done <<<"$(git -C "$RACINE" for-each-ref --sort=-refname --format='%(refname)' "${espace}*")"
+}
 # Envoie le fichier de versions dans une branche neuve, partie de main, et ouvre la PR. La branche et les autres fichiers
 # de l'utilisateur ne sont pas touchés : le commit est construit à côté (index temporaire).
 cmd_pr() {
   verifier_gh; verifier_fichier; actualiser_main
-  local contenu c index arbre commit branche titre="" corps="" a avant apres url voulues=""
-  if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then echo "$FICHIER_NOM est déjà celui de main : aucune PR à ouvrir."; return 0; fi
+  local contenu c index arbre commit branche titre="" corps="" a avant apres voulues=""
+  if git -C "$RACINE" diff --quiet origin/main -- "$FICHIER_NOM"; then
+    chercher_attente ""
+    if [[ -n "$ATTENTE" ]]; then ouvrir_pr "$ATTENTE"; return 0; fi
+    echo "$FICHIER_NOM est déjà celui de main : aucune PR à ouvrir."
+    # Même contenu que main, pas encore commité ici (PR ouverte et fusionnée à la main) : il gênerait le « git pull »
+    git -C "$RACINE" diff --quiet HEAD -- "$FICHIER_NOM" || { git -C "$RACINE" checkout -q HEAD -- "$FICHIER_NOM"; echo "Ce dossier est en retard sur main : git pull"; }
+    return 0
+  fi
   exiger_a_jour
   contenu="$(git -C "$RACINE" hash-object -w --path="$FICHIER_NOM" "$FICHIER")" || { erreur "lecture de $FICHIER_NOM par git impossible"; exit 1; }
+  chercher_attente "$contenu"
+  if [[ -n "$ATTENTE" ]]; then ouvrir_pr "$ATTENTE"; return 0; fi
   for a in "${APPLIS[@]}"; do voulues="$voulues$(lire "$a") "; done
   if [[ "$voulues" != "$(trois origin/main)" ]]; then for c in $(git -C "$RACINE" log --format=%H -n 50 origin/main -- "$FICHIER_NOM"); do
     if [[ "$(trois "$c")" == "$voulues" ]]; then titre="Retour arrière des versions $ENV_NOM (état de ${c:0:12})"; break; fi
@@ -270,11 +302,22 @@ cmd_pr() {
   rm -f "$index"
   branche="versions/$ENV_NOM-$(date -u +%Y%m%d-%H%M%S)-${commit:0:7}"  # deux PR dans la même seconde : deux branches
   git -C "$RACINE" push -q origin "$commit:refs/heads/$branche" || { erreur "envoi de la branche $branche impossible (réseau ou droits) : aucune PR ouverte, $FICHIER_NOM garde vos versions ; relancer la même commande"; exit 1; }
-  # Le contenu est sur GitHub : le fichier local reprend l'état commité, sinon le « git pull » d'après la fusion serait refusé
+  git -C "$RACINE" update-ref "refs/remotes/origin/$branche" "$commit"
+  ouvrir_pr "$branche"
+}
+# Ouvre la PR d'une branche envoyée ($1), titre et description repris de son commit ; URL_PR remplie : PR déjà ouverte
+ouvrir_pr() {
+  local url="$URL_PR" ref="refs/remotes/origin/$1" titre corps
+  titre="$(git -C "$RACINE" log -1 --format=%s "$ref")"; corps="$(git -C "$RACINE" log -1 --format=%b "$ref")"
+  if [[ -n "$url" ]]; then echo "✔ PR déjà ouverte : $url ($titre)"
+  else
+    url="$(gh pr create --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --base main --head "$1" --title "$titre" --body "$corps")" || {
+      erreur "branche $1 envoyée, mais la PR n'a pas pu être ouverte. Relancer la même commande : elle reprend cette branche"
+      erreur "ou ouvrir la PR à la main, puis relancer : https://github.com/$PROPRIETAIRE/$DEPOT_DEPLOIEMENT/compare/main...$1?expand=1"; exit 1; }
+    echo "✔ PR ouverte : $url ($titre)"
+  fi
+  # La PR porte le contenu : le fichier local reprend l'état commité, sinon le « git pull » d'après la fusion serait refusé
   git -C "$RACINE" checkout -q HEAD -- "$FICHIER_NOM"
-  url="$(gh pr create --repo "$PROPRIETAIRE/$DEPOT_DEPLOIEMENT" --base main --head "$branche" --title "$titre" --body "$corps")" || {
-    erreur "branche $branche envoyée, mais la PR n'a pas pu être ouverte ; l'ouvrir ici : https://github.com/$PROPRIETAIRE/$DEPOT_DEPLOIEMENT/compare/main...$branche?expand=1"; exit 1; }
-  echo "✔ PR ouverte : $url ($titre)"
   echo "Étapes suivantes :"
   echo "  1. gh pr checks $url --watch                    attendre les contrôles (quelques minutes)"
   echo "  2. gh pr merge $url --merge --delete-branch"
@@ -307,18 +350,21 @@ cmd_publier() {
     fi
   fi
   # 2. Contrôles avant de toucher à quoi que ce soit (tout ou rien)
-  local a dep sha raison refus=0
+  local a dep sha raison code refus=0
   for a in "${APPLIS[@]}"; do
     dep="$(depot "$a")"; sha="$(lire "$a")"
     if [[ $ENV_NOM == production ]]; then
-      local statut code=0; statut="$(api "repos/$PROPRIETAIRE/$dep/compare/main...$sha" --jq .status)" || code=$?
+      local statut; code=0; statut="$(api "repos/$PROPRIETAIRE/$dep/compare/main...$sha" --jq .status)" || code=$?
       [[ $code != 1 ]] || injoignable "$dep" "Rien n'a été publié."
       if [[ "$statut" != identical && "$statut" != behind ]]; then
         erreur "$dep : ${sha:0:12} n'est pas un commit de main (statut « ${statut:-introuvable} ») : la production ne reçoit que du code fusionné"; refus=1; continue
       fi
     fi
     if [[ $SANS_CI == 0 ]]; then
-      raison="$(refus_ci "$dep" "$sha")"
+      code=0; raison="$(refus_ci "$dep" "$sha")" || code=$?
+      # Panne : on ne sait rien de la CI, donc surtout pas conseiller de s'en passer
+      [[ $code != 1 ]] || injoignable "$dep" "Contrôles de ${sha:0:12} non lus, rien n'a été publié."
+      [[ $code != 4 ]] || { erreur "$dep : commit ${sha:0:12} introuvable dans ce dépôt"; refus=1; continue; }
       [[ -z "$raison" ]] || { erreur "$dep : CI non verte pour ${sha:0:12}, $raison ; --sans-controle-ci pour passer outre (raison à noter dans la PR)"; refus=1; }
     fi
   done
@@ -353,11 +399,18 @@ cmd_publier() {
     echo "Simulation terminée : ${#changes[@]} branche(s) à placer, rien n'a été écrit sur GitHub."
     echo "SIMULATION_OK"; return 0
   fi
-  if [[ ${#changes[@]} == 0 ]]; then echo "Branches déjà à jour : rien à redéployer."; echo "VERSIONS_PUBLIEES"; return 0; fi
   local suf=""; [[ $ENV_NOM == recette ]] && suf="-test"
   local deja="" compose=wisal; [[ $ENV_NOM == recette ]] && compose=wisal-recette
+  if [[ ${#changes[@]} == 0 ]]; then
+    # Une publication précédente a pu tout placer sans que sa réponse arrive : personne n'a alors été invité à déployer
+    echo "Branches GitHub déjà à jour, rien n'a été déplacé. Cet outil ne voit pas ce qui tourne sur le serveur : le vérifier là-bas,"
+    echo "  bash ~/wisal-doctor.sh --seulement services$(option_env)"
+    echo "Si une version y diffère de $FICHIER_NOM, la déployer dans Dokploy, dans cet ordre (un à la fois, attendre « Done ») :"
+    changes=(backend admin front)
+  else
+    echo "À faire maintenant dans Dokploy, dans cet ordre (un à la fois, attendre « Done ») :"
+  fi
   # Ordre de mise en ligne : API et worker (avec les migrations), puis l'admin, puis le site
-  echo "À faire maintenant dans Dokploy, dans cet ordre (un à la fois, attendre « Done ») :"
   for a in backend admin front; do
     [[ " ${changes[*]} " == *" $a "* ]] || continue
     case "$a" in
