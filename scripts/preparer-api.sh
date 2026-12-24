@@ -92,15 +92,17 @@ function cle(x) { gsub(/"/, "", x); sub(/^public\./, "", x); return x }
 function masque(x) { gsub(/"[^"]*"/, "\"\"", x); return x }
 function mot(x) { match(x, /^[^ (]+/); return substr(x, 1, RLENGTH) }
 function sauter(x) { x = substr(x, RLENGTH + 1); sub(/^ /, "", x); return x }
-function action_sure(t, a,   m, c, k, i, l, x) {
+function action_sure(t, a,   m, c, k, i, l, x, d) {
   m = masque(a)
   if ((t in neuve) && m ~ /^add /) return 1
   if (m ~ /^add column /) {
     k = (m ~ /^add column if not exists /); sub(/^add column (if not exists )?/, "", a); c = cle(mot(a))
     m = masque(a) " "
     if (m ~ /[^a-z0-9_](unique|check|primary|generated|exclude)[^a-z0-9_]/) return 0
-    # Un défaut non vide sur une clé étrangère : chaque ajout de l ancienne API viserait une ligne qui n existe pas
-    if (m ~ /[^a-z0-9_]references[^a-z0-9_]/ && m ~ / default / && m !~ / default null /) return 0
+    # Un défaut non vide sur une clé étrangère : chaque ajout de l ancienne API viserait une ligne qui n existe pas.
+    # Drizzle écrit la clé étrangère à part : une colonne qui a un tel défaut n est donc pas notée comme ajoutée
+    d = (m ~ / default / && m !~ / default null /)
+    if (d && m ~ /[^a-z0-9_]references[^a-z0-9_]/) return 0
     # Valeur obligatoire : il faut un défaut simple (texte, nombre, booléen, date du jour, identifiant). Une expression
     # peut donner une valeur vide : null::text, nullif, fonction
     if (m ~ /[^a-z0-9_]not null[^a-z0-9_]/) {
@@ -113,7 +115,7 @@ function action_sure(t, a,   m, c, k, i, l, x) {
       mot(a); x = sauter(a); match(x, /^[^ (\[]+/); x = cle(substr(x, 1, RLENGTH))
       if (!(x in enumeration) && x !~ TYPES) return 0
     }
-    if (!k) ajoutee[t, c] = 1
+    if (!k && !d) ajoutee[t, c] = 1
     return 1
   }
   if (m ~ /^add constraint [^ ]+ foreign key ?\(/) {
@@ -213,12 +215,22 @@ END {
 if [[ -n "$nouvelles" ]]; then
   echo "Migrations à appliquer :"; printf '  %s\n' "$nouvelles"
   # Lignes que la base refuserait après une migration qui ajoute des contraintes : comptées avec la nouvelle image, en
-  # lecture seule, sur la base actuelle. Contrôle fourni par l'API ; une image qui ne l'a pas répond « non ».
+  # lecture seule, sur la base actuelle. Contrôle fourni par l'API ; une image qui ne l'a pas répond « non ». Le code de
+  # sortie ne suffit pas : seule une réponse qui dit « total 0 » laisse continuer.
   controle="$(lire_image "$IMAGE" sh -c 'if [ -f dist/scripts/controle-durcissement.js ]; then echo oui; else echo non; fi')" || annuler "contenu de la nouvelle image illisible"
-  if [[ "$controle" == oui* ]]; then
+  if [[ "$controle" == oui ]]; then
     echo "Contrôle des données avant migration :"
-    compose run --rm --no-deps -T api node dist/scripts/controle-durcissement.js \
-      || annuler "des lignes seraient refusées par la base, ou le contrôle n'a pas pu se faire : corriger chaque ligne citée à la main dans l'admin, puis relancer"
+    code=0; rapport="$(compose run --rm --no-deps -T api node dist/scripts/controle-durcissement.js)" || code=$?
+    [[ -z "$rapport" ]] || printf '%s\n' "$rapport"
+    totaux="$(grep -oE '"total"[[:space:]]*:[[:space:]]*[0-9]+' <<<"$rapport" | grep -oE '[0-9]+$' | sort -u)" || true
+    if [[ $code != 0 || "$totaux" =~ [1-9] ]]; then
+      annuler "des lignes seraient refusées par la base, ou le contrôle n'a pas pu se faire : corriger chaque ligne citée à la main dans l'admin, puis relancer"
+    fi
+    [[ "$totaux" == 0 ]] || annuler "réponse du contrôle des données vide ou sans total : impossible de savoir si des lignes seraient refusées ; relancer, puis demander de l'aide si cela se répète"
+  elif [[ "$controle" == non ]]; then
+    echo "⚠ contrôle des données absent de cette image : les lignes que de nouvelles contraintes refuseraient ne sont pas comptées. La base annulera la migration s'il y en a, sans toucher à l'API en service."
+  else
+    annuler "contenu de la nouvelle image illisible (réponse « ${controle:-vide} » au lieu de oui ou non)"
   fi
   for m in $nouvelles; do
     sql="$(lire_image "$IMAGE" cat "drizzle/$m")" || annuler "migration $m illisible"
