@@ -218,7 +218,10 @@ function Supprimer-Dossier([string]$d) {
 
 function Ecrire-Texte([string]$f, [string[]]$lignes) {
   # UTF-8 sans BOM (dotenv lirait le BOM comme une partie du premier nom de variable)
-  [IO.File]::WriteAllLines($f, $lignes, (New-Object Text.UTF8Encoding($false)))
+  # À côté puis remplacé d'un coup : une coupure laisse l'ancien fichier ou le nouveau, jamais une moitié (.env, kit.json)
+  $tmp = "$f.nouveau"
+  [IO.File]::WriteAllLines($tmp, $lignes, (New-Object Text.UTF8Encoding($false)))
+  if ([IO.File]::Exists($f)) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }
 }
 function Lire-Json([string]$f) { return ([IO.File]::ReadAllText($f) | ConvertFrom-Json) }
 function Empreinte([string]$f) { return (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -296,7 +299,7 @@ function Verifier-Racine([switch]$DemanderDossier) {
   if ($defauts.Count) { Echec "$($defauts -join "`n")`nRien n'a été installé. Dossier conseillé : wisal install -Racine C:\wisal" }
   Verifier-Occupation
   # Windows peut avoir coupé le chemin tapé : la personne lit le dossier vraiment retenu avant que rien ne soit écrit
-  if ($DemanderDossier -and -not (Test-Path -LiteralPath (Join-Path $PgDonnees 'PG_VERSION'))) { Confirmer 'OUI' "Wisal va être installé dans ce dossier : $Racine" }
+  if ($DemanderDossier -and -not $Marque -and -not (Test-Path -LiteralPath (Join-Path $PgDonnees 'PG_VERSION'))) { Confirmer 'OUI' "Wisal va être installé dans ce dossier : $Racine" }
   if (-not (Test-Path -LiteralPath $Racine)) {
     if ($Racine -notmatch '[^\x20-\x7E]') { return }
     # Le nom court n'existe qu'une fois le dossier créé : on le crée, vide, et on le retire s'il ne convient pas
@@ -815,6 +818,33 @@ function Garder-Fins-De-Ligne([string]$chemin, [string]$d) {
   if ($crlf.Count) { Ok "$d : $($crlf.Count) fichier(s) remis avec les fins de ligne du dépôt" }
 }
 
+function Renommer-Dossier([string]$de, [string]$vers) {
+  # Un antivirus tient parfois un dossier tout neuf quelques secondes
+  for ($i = 1; $true; $i++) {
+    try { [IO.Directory]::Move($de, $vers); return } catch { if ($i -ge 10) { Echec "impossible de renommer $de en $vers : $($_.Exception.GetBaseException().Message)" } }
+    Start-Sleep -Seconds 1
+  }
+}
+# Reste d'une installation coupée par une version précédente du kit : mis de côté, jamais effacé
+function Mettre-De-Cote([string]$d, [string]$quoi) {
+  $cote = "$d.incomplet-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+  Renommer-Dossier $d $cote
+  Attention "$quoi : une installation précédente avait été coupée. Son reste est gardé dans $cote ; vous pouvez le supprimer."
+}
+
+# « .git » existe dès la première seconde d'un clonage : il ne prouve rien. --git-dir évite de lire un dépôt parent.
+function Depot-Lisible([string]$chemin) {
+  Natif { & git "--git-dir=$chemin\.git" rev-parse --quiet --verify 'HEAD^{commit}' 2>&1 | Out-Null }
+  return $LASTEXITCODE -eq 0
+}
+function Depot-Complet([string]$chemin) {
+  if (-not (Depot-Lisible $chemin)) { return $false }
+  foreach ($f in 'package.json', 'package-lock.json') { if (-not (Test-Path -LiteralPath (Join-Path $chemin $f))) { return $false } }
+  $attendus = @(Natif { & git "--git-dir=$chemin\.git" ls-tree -r --name-only HEAD 2>$null }).Count
+  $absents = @(Natif { & git "--git-dir=$chemin\.git" "--work-tree=$chemin" diff --name-only --diff-filter=D HEAD 2>$null }).Count
+  return $LASTEXITCODE -eq 0 -and $attendus -gt 0 -and $absents * 2 -lt $attendus
+}
+
 function Cloner-Depots {
   Titre 'Code de Wisal'
   Nouveau-Dossier $Depots
@@ -825,12 +855,28 @@ function Cloner-Depots {
   foreach ($d in $DepotsWisal) {
     $chemin = Join-Path $Depots $d
     if (Test-Path -LiteralPath (Join-Path $chemin '.git')) {
-      Info "$d : mise à jour"
-      Garder-Fins-De-Ligne $chemin $d
-      Natif { & git $sansCompte -C $chemin pull --quiet --ff-only }; Verifier-Code "git pull ($d)"
-    } else {
-      Natif { & git $sansCompte clone --quiet -c core.autocrlf=false "https://github.com/$Proprietaire/$d.git" $chemin }; Verifier-Code "git clone ($d)"
+      if (Depot-Lisible $chemin) {
+        Info "$d : mise à jour"
+        Garder-Fins-De-Ligne $chemin $d
+      }
+      if (-not (Depot-Complet $chemin)) {
+        # Un .env prouve que le dépôt a déjà servi : on n'y touche pas
+        if (Test-Path -LiteralPath (Join-Path $chemin '.env')) { Echec "$d est incomplet : des fichiers de son code manquent. Pour les remettre : git -C `"$chemin`" restore ." }
+        Mettre-De-Cote $chemin $d
+      }
+    } elseif ((Test-Path -LiteralPath $chemin) -and @(Get-ChildItem -LiteralPath $chemin -Force | Select-Object -First 1).Count) { Echec "$chemin existe et n'est pas le code de Wisal. Déplacez ce dossier, puis recommencez." }
+
+    if (Test-Path -LiteralPath (Join-Path $chemin '.git')) { Natif { & git $sansCompte -C $chemin pull --quiet --ff-only }; Verifier-Code "git pull ($d)" }
+    else {
+      # À côté, puis renommé : une coupure ne laisse qu'un dossier provisoire, effacé au lancement suivant
+      $provisoire = Join-Path $Depots ".clonage-$d"
+      Supprimer-Dossier $provisoire
+      Natif { & git $sansCompte clone --quiet -c core.autocrlf=false "https://github.com/$Proprietaire/$d.git" $provisoire }; Verifier-Code "git clone ($d)"
+      if (-not (Depot-Complet $provisoire)) { Echec "le clonage de $d est incomplet. Relancez la commande." }
+      if (Test-Path -LiteralPath $chemin) { [IO.Directory]::Delete($chemin, $false) }      # vide, contrôlé plus haut
+      Renommer-Dossier $provisoire $chemin
     }
+    if (-not (Depot-Complet $chemin)) { Echec "$d est incomplet après la mise à jour. Détail : git -C `"$chemin`" status" }
     Ok "$d ($(Natif { & git -C $chemin rev-parse --short HEAD }))"
   }
 }
@@ -888,10 +934,25 @@ function Installer-Dependances {
   }
 }
 
+# PG_VERSION est le premier fichier écrit par initdb : il ne prouve rien. Les bases 4 et 5 sont créées en dernier.
+function Base-Complete([string]$d) {
+  foreach ($f in 'PG_VERSION', 'postgresql.conf', 'pg_hba.conf', 'global\pg_control', 'base\1\PG_VERSION', 'base\4\PG_VERSION', 'base\5\PG_VERSION') { if (-not (Test-Path -LiteralPath (Join-Path $d $f))) { return $false } }
+  return $true
+}
 function Initialiser-Base {
   Titre 'Base de données locale'
-  if (-not (Test-Path -LiteralPath (Join-Path $PgDonnees 'PG_VERSION'))) {
-    Muet 'initdb' { & "$(Chemin-Postgres "$Outils\pgsql\bin\initdb.exe")" -D (Chemin-Postgres $PgDonnees) -U postgres -A trust -E UTF8 --locale=C --locale-provider=icu --icu-locale=und 2>&1 } | Out-Null
+  if ((Test-Path -LiteralPath $PgDonnees) -and -not (Base-Complete $PgDonnees)) {
+    # Une base qui a déjà servi n'est jamais remplacée par une base vide sans le dire
+    $servi = @(@($Temoin, $TemoinDroits, $FichierCode) | Where-Object { Test-Path -LiteralPath $_ }).Count
+    if ($servi) { Echec "la base de données est abîmée : des fichiers manquent dans $PgDonnees. Rien n'a été changé. Prévenez l'équipe, ou renommez ce dossier, relancez « wisal install », puis restaurez une sauvegarde (« wisal restore »)." }
+    if (@(Get-ChildItem -LiteralPath $PgDonnees -Force | Select-Object -First 1).Count) { Mettre-De-Cote $PgDonnees 'base de données' } else { [IO.Directory]::Delete($PgDonnees, $false) }
+  }
+  if (-not (Test-Path -LiteralPath $PgDonnees)) {
+    $provisoire = "$PgDonnees.creation"
+    Supprimer-Dossier $provisoire
+    Muet 'initdb' { & "$(Chemin-Postgres "$Outils\pgsql\bin\initdb.exe")" -D (Chemin-Postgres $provisoire) -U postgres -A trust -E UTF8 --locale=C --locale-provider=icu --icu-locale=und 2>&1 } | Out-Null
+    if (-not (Base-Complete $provisoire)) { Echec 'la création de la base est incomplète. Relancez « wisal install ».' }
+    Renommer-Dossier $provisoire $PgDonnees
   }
   Ok 'base PostgreSQL prête (accès limité à ce PC)'
 }
@@ -928,9 +989,7 @@ function Changer-Env([hashtable]$valeurs) {
   # Première ligne abîmée par les versions précédentes du kit (accents relus dans le mauvais codage à chaque démarrage)
   $garde = @($garde | ForEach-Object { if ($_ -match '^# G.*wisal-local\.ps1') { '# Généré par wisal-local.ps1 : environnement de développement sur ce PC uniquement' } else { $_ } })
   foreach ($c in ($valeurs.Keys | Sort-Object)) { $garde += "$c=$($valeurs[$c])" }
-  # Écriture à côté puis remplacement : une coupure ne laisse jamais un .env à moitié écrit
-  Ecrire-Texte "$EnvBack.nouveau" $garde
-  Move-Item -LiteralPath "$EnvBack.nouveau" -Destination $EnvBack -Force
+  Ecrire-Texte $EnvBack $garde
 }
 
 # Garde-fou des commandes qui écrivent dans la base. AUCUNE option ne le contourne.
@@ -985,10 +1044,13 @@ function Migrations-En-Attente {
 
 # Lance un script de package.json (« tsx scripts/x.ts ») directement avec Node : npm passerait par cmd, qui interprète
 # certains caractères des chemins et des réponses saisies
-function Script-Back([string]$nomScript, [string[]]$arguments = @()) {
+function Entree-Script([string]$nomScript) {
   $ligne = "$((Lire-Json (Join-Path $DepotBack 'package.json')).scripts.$nomScript)"
   if ($ligne -notmatch '^tsx (\S+)$') { Echec "script « $nomScript » inattendu dans wisal-backend\package.json : $ligne" }
-  $entree = $Matches[1]
+  return $Matches[1]
+}
+function Script-Back([string]$nomScript, [string[]]$arguments = @()) {
+  $entree = Entree-Script $nomScript
   if (@($arguments | Where-Object { $_.Contains('"') }).Count) { Echec 'les guillemets doubles ne sont pas acceptés.' }
   Push-Location -LiteralPath $DepotBack
   try { Sans-Reseau { & node.exe --import tsx $entree $arguments } } finally { Pop-Location }
@@ -1374,8 +1436,7 @@ function Basculer([hashtable]$cles, [string]$motif, [string]$nouveauxComptes = '
   Limiter-A-Moi $DossierAvant
   foreach ($n in $FichiersSuivis.Keys) { if (Test-Path -LiteralPath $FichiersSuivis[$n]) { Copy-Item -LiteralPath $FichiersSuivis[$n] -Destination (Join-Path $DossierAvant $n) } }
 
-  Ecrire-Texte "$FichierBascule.tmp" @((@{ motif = $motif; date = (Get-Date -Format o) } | ConvertTo-Json))
-  Move-Item -LiteralPath "$FichierBascule.tmp" -Destination $FichierBascule -Force
+  Ecrire-Texte $FichierBascule @((@{ motif = $motif; date = (Get-Date -Format o) } | ConvertTo-Json))
   foreach ($b in @($BaseDev, $BaseFga)) { Renommer-Base $b "${b}_avant"; Renommer-Base "${b}_restauration" $b }
   [IO.Directory]::Move($Stockage, (Join-Path $DossierAvant 'storage'))
   [IO.Directory]::Move((Join-Path $DossierPrepa 'storage'), $Stockage)
@@ -1811,15 +1872,113 @@ function Tester-Backend {
   if ($script:CodeSortie) { Mauvais 'des tests ont échoué' } else { Write-Host 'WISAL_TEST_BACKEND_OK' -ForegroundColor Green }
 }
 
+# Une réponse collée, ou envoyée par un programme, peut commencer par une marque d'encodage (BOM) ou être entourée d'espaces.
+# Sur une console qui n'est pas en UTF-8, les trois octets de cette marque sont lus comme trois autres signes.
+function Retirer-Marque([string]$t) {
+  foreach ($m in @([string][char]0xFEFF, [Console]::InputEncoding.GetString([byte[]](0xEF, 0xBB, 0xBF)))) { if ($m -and $t.StartsWith($m, [StringComparison]::Ordinal)) { $t = $t.Substring($m.Length) } }
+  return $t
+}
+function Nettoyer-Reponse([string]$t) { return (Retirer-Marque $t).Trim([char[]](0xFEFF, 0x200B, 0xA0, 0x20, 0x09, 0x0D, 0x0A)) }
+
+# Mêmes règles que l'API (wisal-backend, auth.schema.ts). Rend la raison du refus, ou rien si la réponse convient.
+function Refus-Email([string]$v) {
+  if ($v.Length -gt 254 -or $v -notmatch "^([a-z0-9_'+\-]+\.)*[a-z0-9_'+\-]*[a-z0-9_+\-]@([a-z0-9][a-z0-9\-]*\.)+[a-z]{2,}$") { return 'adresse e-mail invalide, exemple : prenom.nom@exemple.ma' }
+}
+function Refus-Nom([string]$v) { if (-not $v) { return 'réponse vide' }; if ($v.Length -gt 80) { return '80 caractères au plus' }; if ($v -match '[\x00-\x1F]') { return 'signe non accepté' } }
+function Refus-Telephone([string]$v) {
+  if (($v -replace '[\s.\-()]' -replace '^00212', '+212' -replace '^0(?=[5-7]\d{8}$)', '+212') -notmatch '^\+212[5-7][0-9]{8}$') { return 'numéro marocain invalide, exemple : 0612345678 ou +212612345678' }
+}
+function Refus-MotDePasse([string]$v) {
+  if ($v.Length -lt 10) { return 'le mot de passe doit contenir au moins 10 caractères' }
+  if ($v.Length -gt 128) { return 'le mot de passe ne doit pas dépasser 128 caractères' }
+  if ($v -cnotmatch '[A-Za-zÀ-ÿ]' -or $v -notmatch '[0-9]') { return 'le mot de passe doit contenir au moins une lettre et un chiffre' }
+  if ($v -ne $v.Trim()) { return 'le mot de passe ne doit ni commencer ni finir par une espace' }
+}
+
+$MessageAbandon = 'trois réponses refusées : aucun compte n''a été créé. Relancez « wisal admin ».'
+function Demander([string]$question, [string]$controle) {
+  for ($essai = 1; $essai -le 3; $essai++) {
+    $reponse = Nettoyer-Reponse (Lire-Reponse $question)
+    $refus = & $controle $reponse
+    if (-not $refus) { return $reponse }
+    Attention "$refus."
+  }
+  Echec $MessageAbandon
+}
+# Réponses envoyées par un programme et non tapées : toutes lues au même endroit (Read-Host garderait pour lui les lignes
+# suivantes), et jamais réécrites à l'écran
+function Lire-Ligne([string]$question) {
+  Write-Host "$question :"
+  # Même lecteur du début à la fin : changer InputEncoding (Lancer-Creation) en crée un autre, qui a perdu les lignes déjà lues
+  if (-not $script:Clavier) { $script:Clavier = [Console]::In }
+  return (Retirer-Marque "$($script:Clavier.ReadLine())")
+}
+function Lire-Reponse([string]$question) { if ([Console]::IsInputRedirected) { return (Lire-Ligne $question) }; return "$(Read-Host $question)" }
+function Lire-Secret([string]$question) {
+  if ([Console]::IsInputRedirected) { return (Lire-Ligne $question) }
+  $cache = Read-Host $question -AsSecureString
+  $adresse = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($cache)
+  try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($adresse) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($adresse) }
+}
+function Demander-MotDePasse {
+  for ($essai = 1; $essai -le 3; $essai++) {
+    $mdp = Lire-Secret 'Mot de passe (10 caractères au moins, il ne s''affiche pas)'
+    $refus = Refus-MotDePasse $mdp
+    # Tapé sans être vu : une faute de frappe enfermerait la personne dehors
+    if (-not $refus -and (Lire-Secret 'Le même mot de passe, une seconde fois') -cne $mdp) { $refus = 'les deux saisies sont différentes' }
+    if (-not $refus) { return $mdp }
+    Attention "$refus."
+  }
+  Echec $MessageAbandon
+}
+
+# Argument tel que Windows le rendra au programme : guillemets et barres obliques inverses compris
+function Citer([string]$a) { return '"' + (($a -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+
+# Lance le script de création. Le mot de passe passe par l'entrée du programme : ni argument, ni variable, ni écran.
+function Lancer-Creation([hashtable]$r) {
+  $options = @('--import', 'tsx', (Entree-Script 'admin:create'), '--email', $r.email, '--first', $r.prenom, '--last', $r.nom, '--phone', $r.telephone)
+  $i = New-Object Diagnostics.ProcessStartInfo (Join-Path $Outils 'node\node.exe'), (($options | ForEach-Object { Citer $_ }) -join ' ')
+  $i.WorkingDirectory = $DepotBack; $i.UseShellExecute = $false; $i.CreateNoWindow = $true
+  $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true
+  $i.StandardOutputEncoding = [Text.Encoding]::UTF8; $i.StandardErrorEncoding = [Text.Encoding]::UTF8
+  # .NET écrit d'abord la marque d'encodage de la console (65001) dans l'entrée du programme : elle entrerait dans le mot de passe
+  $codage = [Console]::InputEncoding
+  try {
+    [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+    $p = Sans-Reseau { [Diagnostics.Process]::Start($i) }
+  } finally { [Console]::InputEncoding = $codage }
+  $sortie = $p.StandardOutput.ReadToEndAsync(); $erreurs = $p.StandardError.ReadToEndAsync()
+  try { $octets = [Text.Encoding]::UTF8.GetBytes("$($r.motDePasse)`n"); $p.StandardInput.BaseStream.Write($octets, 0, $octets.Length); $p.StandardInput.Close() } catch [IO.IOException] { }   # déjà arrêté : sa sortie dit pourquoi
+  $p.WaitForExit()
+  return @{ Code = $p.ExitCode; Texte = "$($sortie.Result)`n$($erreurs.Result)".Replace($r.motDePasse, '***') }
+}
+
 function Creer-Admin {
-  $email = Read-Host 'E-mail du compte super admin'
-  $prenom = Read-Host 'Prénom'
-  $nomFamille = Read-Host 'Nom'
-  $tel = Read-Host 'Téléphone marocain (ex. 0612345678)'
-  # Le mot de passe est demandé par le script lui-même, dans cette fenêtre (jamais en argument)
-  Npm-Back 'Création du compte' 'admin:create' @('--email', $email, '--first', $prenom, '--last', $nomFamille, '--phone', $tel)
-  Attendre-Outbox
-  Ok "compte créé : connectez-vous sur http://localhost:$PortAdmin"
+  $r = @{}
+  $questions = [ordered]@{
+    email = { (Demander 'E-mail du compte super admin' 'Refus-Email').ToLowerInvariant() }
+    prenom = { Demander 'Prénom' 'Refus-Nom' }
+    nom = { Demander 'Nom' 'Refus-Nom' }
+    telephone = { Demander 'Téléphone marocain (ex. 0612345678)' 'Refus-Telephone' }
+    motDePasse = { Demander-MotDePasse }
+  }
+  $aPoser = @($questions.Keys)
+  for ($essai = 1; $essai -le 3; $essai++) {
+    foreach ($q in $aPoser) { $r[$q] = & $questions[$q] }
+    $x = Lancer-Creation $r
+    if ($x.Code -eq 0) { Attendre-Outbox; Ok "compte créé : connectez-vous sur http://localhost:$PortAdmin"; return }
+    # Règle de l'API plus stricte que celles ci-dessus : sa phrase est affichée, et la question concernée reposée
+    $phrases = @([regex]::Matches($x.Texte, '"message":\s*"((?:[^"\\]|\\.)*)"') | ForEach-Object { $_.Groups[1].Value })
+    if ($x.Texte -notmatch 'ZodError' -or -not $phrases.Count) {
+      $utile = @($x.Texte -split "`r?`n" | Where-Object { $_ -match '^\s*(\w*Error|error)\b.*:' } | Select-Object -First 1)
+      Echec "la création du compte a échoué (code $($x.Code)) : $("$utile".Trim())`nAucun compte n'a été créé. Voir « wisal doctor »."
+    }
+    $phrases | ForEach-Object { Attention "refusé par l'API : $_" }
+    $aPoser = @(switch -Regex ($phrases -join ' ') { 'mail' { 'email' } 'phone' { 'telephone' } 'mot de passe' { 'motDePasse' } })
+    if (-not $aPoser.Count) { $aPoser = @($questions.Keys) }
+  }
+  Echec $MessageAbandon
 }
 
 function Demarrer-Tout {
