@@ -25,7 +25,14 @@ if [[ "$1 $2" == "pr create" ]]; then
   [[ -f "$E/refus_pr" ]] && exit 1
   shift 2; while [[ $# -gt 0 ]]; do case "$1" in --head) tete="$2" ;; --title) titre="$2" ;; --body) corps="$2" ;; --base) base="$2" ;; esac; shift 2; done
   echo "PR $base $tete" >>"$E/journal"; echo "$tete" >"$E/pr_branche"; printf '%s\n%s\n' "$titre" "$corps" >"$E/pr_texte"
+  printf 'OPEN\thttps://github.com/bicher20/wisal-Deploy/pull/1\t%s\n' "$tete" >>"$E/pr_ouvertes"
+  [[ -f "$E/pr_reponse_perdue" ]] && exit 1
   echo "https://github.com/bicher20/wisal-Deploy/pull/1"; exit 0
+fi
+if [[ "$1 $2" == "pr list" ]]; then
+  [[ -f "$E/refus_liste" ]] && exit 1
+  while [[ $# -gt 0 ]]; do [[ "$1" == --head ]] && tete="$2"; shift; done
+  [[ ! -f "$E/pr_ouvertes" ]] || awk -F '\t' -v b="$tete" '$3 == b { print $1 "\t" $2 }' "$E/pr_ouvertes"; exit 0
 fi
 [[ "$1" == api ]] || exit 1; shift; filtre=""
 # Fichier « a<TAB>b… » → le même, ou, avec jq, du JSON comme GitHub passé dans le filtre du script
@@ -48,6 +55,11 @@ if [[ -f "$E/coupure" ]]; then
   echo $((reste - 1)) >"$E/coupure"
 fi
 echo "$methode $chemin ${champs[*]}" >>"$E/journal"
+# Réponse perdue : la N-ième écriture ($E/reponse_perdue) est faite, puis le réseau tombe avant que la réponse arrive
+if [[ $methode != GET && -f "$E/reponse_perdue" ]]; then
+  reste="$(cat "$E/reponse_perdue")"; echo $((reste - 1)) >"$E/reponse_perdue"
+  if [[ $reste == 1 ]]; then trap 'echo "unexpected EOF" >&2; exit 1' EXIT; fi
+fi
 val() { local c; for c in "${champs[@]}"; do [[ "$c" == "$1="* ]] && echo "${c#*=}"; done; }
 # Comme le vrai gh (2.x) : sur une erreur HTTP, corps JSON de l'erreur sur la sortie STANDARD (même avec --jq),
 # message court sur la sortie d'erreur, code 1
@@ -66,7 +78,8 @@ elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/compare/main\.\.\.(.+)$ ]]; then
 elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/commits/([^/]+)/status\?per_page=100$ ]]; then
   rendre "$E/status/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}" '{state: "sans effet", statuses: map({context: .[0], state: .[1]})}'
 elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/commits/([^/]+)/check-runs\?per_page=100$ ]]; then
-  [[ -f "$E/checks_panne" ]] && introuvable "Server Error"
+  [[ -f "$E/checks_absents" ]] && introuvable "No commit found for SHA"
+  [[ -f "$E/checks_panne" ]] && { echo '{"message":"Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
   rendre "$E/checks/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}" '{check_runs: map({name: .[0], app: {slug: .[1]}, status: (if .[2] == "en_cours" then "in_progress" else "completed" end), conclusion: (if .[2] == "en_cours" then null else .[2] end)})}'
 elif [[ "$chemin" =~ ^repos/[^/]+/([^/]+)/commits/([0-9a-f]{40})$ ]]; then
   echo "${BASH_REMATCH[2]}"
@@ -168,7 +181,7 @@ sans_ci front "$B1"; statut front "$B1" ci-locale failure; refus_publier 'en éc
 sans_ci front "$B1"; ci front "$B1"; controle front "$B1" image github-actions failure; refus_publier 'en échec : image' "publier : contrôle non obligatoire en échec → refus"
 ci front "$B1"; controle front "$B1" image github-actions en_cours; refus_publier 'encore en cours : image' "publier : contrôle encore en cours → refus"
 ci front "$B1"; statut front "$B1" analyse failure; refus_publier 'en échec : analyse' "publier : statut d'un autre service en échec → refus"
-sans_ci front "$B1"; ci front "$B1"; touch "$E/checks_panne"; refus_publier 'illisibles' "publier : GitHub ne répond pas → refus"; rm -f "$E/checks_panne"
+sans_ci front "$B1"; ci front "$B1"; touch "$E/checks_panne"; refus_publier 'GitHub ne répond pas' "publier : GitHub ne répond pas → refus"; rm -f "$E/checks_panne"
 sans_ci front "$B1"; ci front "$B1" en_cours - -; statut front "$B1" ci-locale success
 V publier --simulation >"$TMP/loc" 2>&1; verifier $? "publier : « ci-locale » seule verte (Actions en attente) → accepté"
 sans_ci front "$B1"; ci front "$B1"; controle front "$B1" image github-actions skipped
@@ -191,7 +204,7 @@ verifier $? "publier : liste des Deploy à faire dans Dokploy"
 V etat >"$TMP/etat1" 2>&1 && grep -q VERSIONS_A_JOUR "$TMP/etat1" && ! grep -q 'non publiable' "$TMP/etat1"; verifier $? "etat : branches à jour"
 ci admin "$C1" failure; V etat >"$TMP/etat1b" 2>&1; grep -q "⚠ wisal-admin : ${C1:0:12} non publiable en l'état, en échec : qualite" "$TMP/etat1b"; verifier $? "etat : version déclarée dont la CI n'est pas verte signalée (A12-5)"; ci admin "$C1"
 n=$(nb_ecritures); V publier >"$TMP/pub5" 2>&1
-[[ $(nb_ecritures) == "$n" ]] && grep -q 'rien à redéployer' "$TMP/pub5"; verifier $? "publier deux fois : aucune écriture, rien à redéployer"
+[[ $(nb_ecritures) == "$n" ]] && ! grep -q 'rien à redéployer' "$TMP/pub5" && grep -q 'ne voit pas ce qui tourne sur le serveur' "$TMP/pub5"; verifier $? "publier deux fois : aucune écriture, et l'outil dit qu'il ne sait pas ce qui tourne (J1)"
 
 echo "Nouvelle version puis retour arrière"
 git clone -q -b main "$TMP/origine.git" "$TMP/retard" 2>/dev/null; git -C "$TMP/retard" config user.email test@exemple.ma; git -C "$TMP/retard" config user.name Test
@@ -231,6 +244,7 @@ premier=$(git -C "$D" rev-list --max-parents=0 HEAD)  # pas « log --reverse » 
 V retour "$premier" >/dev/null 2>&1 && grep -qx "WISAL_BACKEND_VERSION=$(sha 0)" "$D/versions.env"; verifier $? "retour COMMIT : état d'un commit précis de wisal-deploy"
 touch "$E/refus_pr"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "$E/refus_pr"
 [[ $code == 1 ]] && grep -q 'compare/main...versions/production-' "$TMP/pr2"; verifier $? "pr : ouverture refusée par GitHub → adresse pour l'ouvrir à la main"
+O update-ref -d "refs/heads/$(O for-each-ref --format='%(refname:short)' 'refs/heads/versions/production-*')"; git -C "$D" checkout -q -- versions.env
 
 echo "Recette et cas d'erreur"
 commit backend feat-x "$X"; ci backend "$X"
@@ -295,6 +309,58 @@ melange 2; [[ $code == 0 ]] && grep -q "BACKEND_VERSION=$A1" "$D/versions.env" &
 git -C "$D" checkout -q -- versions.env
 melange 1; [[ $code == 1 ]] && cmp -s "$TMP/avant" "$D/versions.env" && ! grep -q VERSIONS_RETOUR_OK "$TMP/coupe" && ! compgen -G "$D/versions.env.*" >/dev/null; verifier $? "retour : écriture impossible → échec, fichier intact, aucun reste"
 git -C "$D" checkout -q -- versions.env
+
+echo "Après une panne, la relance dit vrai"
+propre() { local b; O for-each-ref --format='%(refname)' refs/heads/versions/ | while read -r b; do O update-ref -d "$b"; done; git -C "$D" checkout -q -- versions.env versions-recette.env; }
+envoyees() { O for-each-ref --format='%(refname:short)' 'refs/heads/versions/production-*'; }
+relance() { V "$@" >"$TMP/relance" 2>&1; code=$?; }
+nb_pr() { grep -c '^PR ' "$E/journal"; }
+propre
+# J1 : la troisième écriture est faite, sa réponse se perd
+for a in backend:$A1 front:$B1 admin:$C1; do echo "${a#*:}" >"$E/refs/wisal-${a%%:*}_production"; done
+echo 3 >"$E/reponse_perdue"; V publier >"$TMP/coupe" 2>&1; code=$?; rm -f "$E/reponse_perdue"
+[[ $code == 1 && $(branche admin production) == "$X" ]] && grep -q 'Pas encore : wisal-admin' "$TMP/coupe"; verifier $? "publier, réponse perdue à la dernière écriture : publication dite incomplète"
+relance publier; [[ $code == 0 ]] && ! grep -q 'rien à redéployer' "$TMP/relance" && grep -q 'ne voit pas ce qui tourne' "$TMP/relance" && grep -q 'wisal-doctor.sh --seulement services$' "$TMP/relance"
+verifier $? "publier relancé, tout est déjà placé : demande de vérifier ce qui tourne sur le serveur (J1)"
+[[ "$(grep -oE 'wisal(-admin|-front)? » → Deploy' "$TMP/relance" | cut -d' ' -f1 | tr '\n' ' ')" == "wisal wisal-admin wisal-front " ]]; verifier $? "publier relancé : les trois Deploy restent listés, dans l'ordre (J1)"
+for a in backend front admin; do lu="$(sed -n "s/^WISAL_$(tr '[:lower:]' '[:upper:]' <<<"$a")_VERSION=//p" "$D/versions-recette.env")"; echo "$lu" >"$E/refs/wisal-${a}_recette"; ci "$a" "$lu"; done
+echo "$X" >"$E/refs/wisal-front_recette"; relance publier --recette
+[[ $code == 0 ]] && grep -q 'déjà à jour avant cette commande.*seulement services --recette.*à versions-recette.env' "$TMP/relance"; verifier $? "publier --recette, reprise partielle : le rappel vise la recette, pas la production (K2)"
+V etat --recette >"$TMP/relance" 2>&1; grep -q 'seulement services --recette' "$TMP/relance"; verifier $? "etat --recette : renvoie au contrôle de la recette (K2)"
+relance publier --recette; [[ $code == 0 ]] && grep -q 'seulement services --recette' "$TMP/relance" && grep -q 'wisal-recette » → Deploy' "$TMP/relance"; verifier $? "publier --recette relancé : vérification et Deploy de la recette (J1)"
+# J3 : coupure pendant la lecture de la CI (appel 2 : contrôles, appel 3 : statuts ; etat : appel 2)
+n=$(nb_ecritures)
+for i in 1 2; do coupe $i publier; injoignable && [[ $(nb_ecritures) == "$n" ]] && ! grep -qE 'sans-controle-ci|CI non verte' "$TMP/coupe"; verifier $? "publier, coupure à la lecture de la CI (appel $((i + 1))) : « GitHub ne répond pas », sans conseiller --sans-controle-ci (J3)"; done
+coupe 1 etat; injoignable && ! grep -q 'non publiable' "$TMP/coupe"; verifier $? "etat, coupure à la lecture de la CI : pas de version dite non publiable (J3)"
+touch "$E/checks_absents"; relance publier; rm -f "$E/checks_absents"
+[[ $code == 1 ]] && grep -q 'introuvable dans ce dépôt' "$TMP/relance" && ! grep -q 'sans-controle-ci' "$TMP/relance"; verifier $? "publier, commit absent du dépôt : dit introuvable, sans conseiller --sans-controle-ci"
+# J2 : branche envoyée, PR non ouverte ($1 : panne simulée)
+panne_pr() { propre; V proposer front="$B1" >/dev/null 2>&1; cp "$D/versions.env" "$TMP/voulu"; touch "$E/$1"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "${E:?}/${1:?}"; b="$(envoyees)"; n=$(nb_pr); }
+commit front "$B1" "$B1"
+panne_pr refus_pr; [[ $code == 1 && -n "$b" ]] && cmp -s "$D/versions.env" "$TMP/voulu"; verifier $? "pr non ouverte : versions.env garde les versions voulues (J2)"
+relance pr; [[ $code == 0 && $(nb_pr) == $((n + 1)) && "$(envoyees)" == "$b" && "$(cat "$E/pr_branche")" == "$b" ]] && grep -q VERSIONS_PR_OUVERTE "$TMP/relance" && grep -q "^Versions production : front" "$E/pr_texte" && grep -q 'wisal-front/compare/' "$E/pr_texte" && git -C "$D" diff --quiet HEAD
+verifier $? "pr relancée : la branche déjà envoyée est reprise, sa PR ouverte (J2)"
+fusionner && grep -q "FRONT_VERSION=$B1" "$D/versions.env"; verifier $? "pr reprise : fusion puis git pull sans conflit"
+V proposer >/dev/null 2>&1; livrer
+panne_pr refus_pr; git -C "$D" checkout -q -- versions.env
+touch "$E/refus_pr"; relance pr; rm -f "$E/refus_pr"; [[ $code == 1 ]] && ! grep -q 'aucune PR' "$TMP/relance"; verifier $? "pr relancée, fichier déjà remis, GitHub refuse encore : échec, jamais « aucune PR à ouvrir » (J2)"
+touch "$E/refus_liste"; relance pr; rm -f "$E/refus_liste"; [[ $code == 1 ]] && grep -q 'GitHub ne répond pas' "$TMP/relance" && ! grep -q 'aucune PR' "$TMP/relance"; verifier $? "pr relancée sans pouvoir chercher la PR : échec clair (J2)"
+rien_ouvert() { [[ $code == 1 && $(nb_pr) == "$n" ]] && grep -q "^  - $b, envoyée le " "$TMP/relance" && grep -q "front ${B1:0:12}" "$TMP/relance" && ! grep -q VERSIONS_PR_OUVERTE "$TMP/relance"; }
+relance pr; rien_ouvert; verifier $? "pr sans changement : la branche sans PR est montrée (nom, date, versions), rien n'est ouvert (K1)"
+(eval "$(sed -n 's/^ *l.ouvrir : //p' "$TMP/relance")") >/dev/null 2>&1; [[ $(nb_pr) == $((n + 1)) && "$(cat "$E/pr_branche")" == "$b" ]] && grep -q "^Versions production : backend ${A2:0:12} front ${B1:0:12} admin ${X:0:12}$" "$E/pr_texte"; verifier $? "la commande affichée ouvre la PR de cette branche (K1)"
+sed -i.bak "s/^OPEN/CLOSED/" "$E/pr_ouvertes"; relance pr; [[ $code == 0 ]] && grep -q 'aucune PR à ouvrir' "$TMP/relance"; verifier $? "pr : une branche dont la PR a été fermée n'est pas rouverte"
+panne_pr pr_reponse_perdue; relance pr; [[ $code == 0 && $(nb_pr) == "$n" && "$(envoyees)" == "$b" ]] && grep -q 'PR déjà ouverte' "$TMP/relance"; verifier $? "pr ouverte mais réponse perdue : la relance la retrouve, pas de doublon (J2)"
+# K1 : une vieille branche sans PR ne repart jamais toute seule
+panne_pr refus_pr; vieille="$b"; git -C "$D" checkout -q -- versions.env
+V proposer admin="$C1" >/dev/null 2>&1; V pr >"$TMP/relance" 2>&1; [[ "$(cat "$E/pr_branche")" != "$vieille" ]]; verifier $? "pr avec d'autres versions : la vieille branche n'est pas reprise (K1)"
+sed -i.bak "s/^OPEN/CLOSED/" "$E/pr_ouvertes"; n=$(nb_pr); relance pr; rien_ouvert && [[ $(grep -c 'envoyée le' "$TMP/relance") == 1 ]]; verifier $? "pr sans changement, après une PR plus récente fermée : la vieille branche est montrée, pas ouverte (K1)"
+V proposer admin="$C1" >/dev/null 2>&1; livrer; n=$(nb_pr); relance pr; rien_ouvert && grep -q "ne pas l'ouvrir" "$TMP/relance" && ! grep -q 'gh pr create' "$TMP/relance"; verifier $? "pr sans changement, main a avancé : vieille branche signalée comme périmée, sans commande (K1)"
+V retour >/dev/null 2>&1; livrer; n=$(nb_pr); relance pr; rien_ouvert; verifier $? "pr sans changement, après un retour arrière de main : la vieille branche n'est pas ouverte (K1)"
+# Même versions.env demandé, mais la branche change aussi un autre fichier : pas de reprise
+objet="$(echo ajout | O hash-object -w --stdin)"; GIT_INDEX_FILE="$TMP/index" O read-tree "$vieille"; GIT_INDEX_FILE="$TMP/index" O update-index --add --cacheinfo "100644,$objet,autre.txt"
+O update-ref "refs/heads/$vieille" "$(O commit-tree "$(GIT_INDEX_FILE="$TMP/index" O write-tree)" -p "$vieille^" -m ajout)"
+V proposer front="$B1" >/dev/null 2>&1; relance pr; [[ $code == 0 && $(nb_pr) == $((n + 1)) && "$(cat "$E/pr_branche")" != "$vieille" ]]; verifier $? "pr : une branche qui change aussi un autre fichier n'est pas reprise (K1)"
+propre
 
 echo "Préparer l'API sur le serveur (preparer-api.sh, faux Docker)"
 P="$TMP/docker"; mkdir -p "$P/bin"
