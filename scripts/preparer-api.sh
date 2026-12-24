@@ -55,6 +55,8 @@ fi
 
 ancienne="$(docker inspect -f '{{.Image}}' "$API")"
 sante() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$API"; }
+# État lu maintenant, avant la construction et la migration, qui peuvent ralentir l'API en service sans la mettre en cause
+depart="$(sante)"
 annuler() { docker tag "$ancienne" "$IMAGE"; erreur "$1. Rien n'a changé pour l'API en service ; ne pas cliquer sur Deploy."; }
 echo "Construction de la nouvelle API (5 à 10 minutes)…"
 compose build api || annuler "construction en échec"
@@ -95,12 +97,14 @@ function action_sure(t, a,   m, c, k, i, l, x) {
     k = (m ~ /^add column if not exists /); sub(/^add column (if not exists )?/, "", a); c = cle(mot(a))
     m = masque(a) " "
     if (m ~ /[ )](unique|check|primary|generated|exclude)[ (]/) return 0
-    # Valeur obligatoire : il faut un défaut, sans « null » nulle part dedans (null::text, (null), cast(null as …))
+    # Valeur obligatoire : il faut un défaut simple (texte, nombre, booléen, date du jour, identifiant). Une expression
+    # peut donner une valeur vide : null::text, nullif, fonction
     if (m ~ / not null /) {
       gsub(/ not null /, " ", m)
-      if (m !~ / default / || m ~ / default (.*[^a-z0-9_])?null[^a-z0-9_]/) return 0
-    } else if (m !~ / default /) {
-      # Type maison sans défaut : un « domain » peut interdire le vide. Types courants et énumérations de cette migration
+      gsub(APOS APOS, "~", m)
+      if (m !~ / default +(~|-?[0-9]+(\.[0-9]+)?|true|false|now\(\)|gen_random_uuid\(\)|current_timestamp|current_date) *(::[^ ]+ *)*( references .*)?$/) return 0
+    } else if (m !~ / default / || m ~ / default (.*[^a-z0-9_])?null[^a-z0-9_]/) {
+      # Type maison sans défaut, ou vide : un « domain » peut interdire le vide. Types courants et énumérations de cette migration
       mot(a); x = sauter(a); match(x, /^[^ (\[]+/); x = cle(substr(x, 1, RLENGTH))
       if (!(x in enumeration) && x !~ TYPES) return 0
     }
@@ -197,14 +201,15 @@ fi
 # Conteneur à usage unique de la nouvelle image : mêmes variables et réseaux que l'API, mais invisible de Traefik
 compose run --rm --no-deps -T api node dist/src/db/migrate.js || annuler "migration en échec (annulée par la base)"
 # L'image gardée est le secours de « --revenir » : remplacée seulement maintenant qu'une image différente est prête, et
-# seulement par une image qui fonctionne. Relancer le script sans nouveauté, ou un échec, ne la change pas.
+# seulement par une image qui fonctionnait au lancement du script. Relancer le script sans nouveauté, ou un échec, ne la change pas.
 etat="$(sante)"
-if [[ "$etat" == healthy ]]; then
+if [[ "$depart" == healthy ]]; then
   docker tag "$ancienne" "$GARDEE"; echo "✔ Image en service gardée sous le nom $GARDEE"
+  [[ "$etat" == healthy ]] || echo "⚠ L'API en service ne va plus bien ($etat) depuis la préparation : lire ses journaux avant de cliquer sur Deploy."
 elif docker image inspect "$GARDEE" >/dev/null 2>&1; then
-  echo "⚠ L'API en service n'est pas en bonne santé ($etat) : l'image gardée auparavant est conservée, « --revenir » la remettra."
+  echo "⚠ L'API en service n'est pas en bonne santé ($depart) : l'image gardée auparavant est conservée, « --revenir » la remettra."
 else
-  echo "⚠ L'API en service n'est pas en bonne santé ($etat) et aucune image n'est gardée : « --revenir » ne sera pas possible."
+  echo "⚠ L'API en service n'est pas en bonne santé ($depart) et aucune image n'est gardée : « --revenir » ne sera pas possible."
 fi
 echo "✔ Migrations appliquées, l'API en service n'a pas été touchée ($etat)"
 echo "À faire maintenant : Dokploy → Compose « wisal$([[ -n "$SUFFIXE" ]] && echo '-recette') » → Deploy (la construction est déjà faite)."

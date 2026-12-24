@@ -270,7 +270,7 @@ case "$1 $2" in
   "compose -p")
     case " $* " in
       *" build api "*) [[ -f "$F/construction_ko" ]] && exit 1; echo "wisal-backend:dokploy $(cat "$F/construite")" >>"$F/images" ;;
-      *" run --rm --no-deps -T api node dist/src/db/migrate.js "*) [[ ! -f "$F/migration_ko" ]] ;;
+      *" run --rm --no-deps -T api node dist/src/db/migrate.js "*) [[ ! -f "$F/apres" ]] || cat "$F/apres" >"$F/sante"; [[ ! -f "$F/migration_ko" ]] ;;
     esac ;;
 esac
 DK
@@ -336,6 +336,10 @@ essai_sql 'ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT NULL::text;' "ob
 essai_sql 'ALTER TABLE users ADD COLUMN b text DEFAULT (NULL) NOT NULL;' "obligatoire, défaut (NULL)"
 essai_sql 'ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT CAST(NULL AS text);' "obligatoire, défaut CAST(NULL AS text)"
 essai_sql 'ALTER TABLE users ADD COLUMN b type_maison;' "type maison, qui peut interdire le vide"
+essai_sql "ALTER TABLE users ADD COLUMN b text NOT NULL DEFAULT nullif('','');" "obligatoire, défaut nullif qui donne une valeur vide"
+essai_sql 'ALTER TABLE users ADD COLUMN b text DEFAULT f() NOT NULL;' "obligatoire, défaut donné par une fonction"
+essai_sql 'ALTER TABLE users ADD COLUMN b type_maison DEFAULT NULL;' "type maison avec DEFAULT NULL"
+accepte_sql "ALTER TABLE users ADD COLUMN a boolean DEFAULT false NOT NULL, ADD COLUMN b jsonb NOT NULL DEFAULT '{}'::jsonb, ADD COLUMN c timestamp with time zone DEFAULT now() NOT NULL, ADD COLUMN d uuid DEFAULT gen_random_uuid() NOT NULL, ADD COLUMN f text[] DEFAULT '{}'::text[] NOT NULL, ADD COLUMN g integer NOT NULL DEFAULT -1, ADD COLUMN h text DEFAULT NULL;" "valeurs par défaut simples"
 essai_sql 'CREATE TABLE t (a) AS SELECT f();' "CREATE TABLE … AS"
 # shellcheck disable=SC2016  # texte SQL
 essai_sql 'CREATE INDEX i$b$ ON t(x); DROP TABLE users; CREATE INDEX j$b$ ON t(x);' "« $ » dans un nom, qui cacherait un DROP"
@@ -360,6 +364,9 @@ prep1 nouvelle && grep -q API_INCHANGEE "$TMP/prep" && [[ "$(image wisal-backend
 prep1 risquee; [[ $? == 1 && "$(image wisal-backend:precedente)" == bonne && "$(image wisal-backend:dokploy)" == nouvelle ]]; verifier $? "préparation refusée : l'image gardée n'est pas remplacée"
 rm -f "$P/tourne"
 prep ancienne && grep -q API_INCHANGEE "$TMP/prep" && ! grep -q migrate.js "$P/journal"; verifier $? "préparer : version déjà en service, rien à faire"
+# T1 : l'API va bien au départ ; un ralentissement pendant la migration ne doit pas priver du retour
+echo unhealthy >"$P/apres"; prep nouvelle; [[ $? == 0 && "$(image wisal-backend:precedente)" == ancienne ]] && grep -q "ne va plus bien" "$TMP/prep"
+verifier $? "API saine au départ, malade après la migration : son image est gardée, et c'est dit (T1)"; rm -f "$P/apres" "$P/sante"
 # E1 : B (en panne) tourne, A est gardée ; préparer le correctif C ne doit pas remplacer A par B
 echo en_panne >"$P/tourne"; echo unhealthy >"$P/sante"; mkdir -p "$P/m_en_panne"; cp "$P/m_ancienne/"* "$P/m_en_panne/"
 prep2() { echo "$1" >"$P/construite"; printf 'wisal-backend:precedente bonne\nwisal-backend:dokploy en_panne\n' >"$P/images"; : >"$P/journal"; FAUX="$P" PATH="$P/bin:$PATH" bash "$SOURCE/scripts/preparer-api.sh" "${@:2}" >"$TMP/prep" 2>&1; }
