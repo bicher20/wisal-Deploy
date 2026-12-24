@@ -353,8 +353,7 @@ essai_sql '-- note\rDROP TABLE users;' "DROP caché par un retour chariot seul a
 essai_sql 'CREATE TABLE "public.users"(a int);\nALTER TABLE users ADD CONSTRAINT c CHECK (a > 0);' "table nommée « public.users », confondue avec users"
 essai_sql 'CREATE TABLE "a b"(a int);\nCREATE UNIQUE INDEX i ON "a_b"(a);' "noms rapprochés à tort"
 accepte_sql "ALTER TABLE users ADD COLUMN a uuid REFERENCES users(id) ON DELETE SET NULL;\nCREATE INDEX i ON users USING gin (\"b\" gin_trgm_ops);\nCREATE INDEX j ON v USING btree ((\"snapshot\"->>'slug'));\nCREATE INDEX k ON users (a DESC NULLS LAST, b) WHERE a IS NOT NULL AND b = 'x';\nCREATE TABLE neuve(note text);\nCREATE INDEX l ON neuve ((note::int));" "clé étrangère facultative, index simples, sur un champ JSON, et libre sur une table neuve"
-# shellcheck disable=SC1003  # texte SQL
-essai_sql 'CREATE TABLE t (a) AS SELECT f();\' "CREATE TABLE … AS"
+essai_sql 'CREATE TABLE t (a) AS SELECT f();' "CREATE TABLE … AS"
 # shellcheck disable=SC2016  # texte SQL
 essai_sql 'CREATE INDEX i$b$ ON t(x); DROP TABLE users; CREATE INDEX j$b$ ON t(x);' "« $ » dans un nom, qui cacherait un DROP"
 accepte_sql 'CREATE TYPE "e" AS ENUM('"'nul'"');\nALTER TABLE users ADD COLUMN a "public"."e";\nALTER TABLE users ADD COLUMN b varchar(20), ADD COLUMN c timestamp with time zone, ADD COLUMN d text[], ADD COLUMN f type_maison DEFAULT 1 NOT NULL;\nCREATE TABLE t (a text DEFAULT CAST(NULL AS text), b int GENERATED ALWAYS AS (1) STORED);' "types courants, énumération de la même migration, table avec « as » dans ses colonnes"
