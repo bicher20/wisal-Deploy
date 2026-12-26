@@ -8,8 +8,8 @@
 # Usage : bash tests/tester-doctor.sh   → DOCTOR_TEST_OK
 # « [[ condition ]]; verifier $? … » : code de la condition voulu (SC2319). Le script testé est chargé par chemin
 # calculé (SC1090/SC1091) ; les fausses commandes dig/curl/command remplacent les vraies dans p_dns (SC2329) ;
-# les accents graves des réponses simulées sont du texte (SC2016).
-# shellcheck disable=SC2319,SC1090,SC1091,SC2329,SC2016
+# les accents graves des réponses simulées sont du texte (SC2016). SC2317 : nom de SC2329 dans shellcheck 0.9.0 (serveur).
+# shellcheck disable=SC2319,SC1090,SC1091,SC2329,SC2317,SC2016
 set -uo pipefail
 ICI="$(cd "$(dirname "$0")" && pwd)"
 DOCTOR="$ICI/../scripts/wisal-doctor.sh"

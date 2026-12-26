@@ -113,7 +113,17 @@ for f in fichiers:
         # Jobs de wisal-deploy toujours sur une machine GitHub, jamais le serveur : « sauvegarde » lance un PostgreSQL et construit
         # une image ; « kit-windows » demande Windows
         fixe = {'sauvegarde': 'ubuntu-24.04', 'kit-windows': 'windows-2022'}.get(job) if nom.startswith('wisal-deploy/.github/') else None
-        ok = j.get('runs-on') == (fixe or ATTENDU)
+        if 'uses' in j:
+            # Workflow appelé (parcours dans Chrome) : seulement celui de l'API, et toujours sur une machine GitHub, jamais le serveur
+            appele = os.path.join(applis, 'wisal-backend/.github/workflows/parcours.yml')
+            connu = j['uses'] in ('./.github/workflows/parcours.yml', 'bicher20/wisal-backend/.github/workflows/parcours.yml@main') and os.path.exists(appele)
+            machines = [x.get('runs-on') for x in yaml.safe_load(open(appele, encoding='utf-8'))['jobs'].values()] if connu else []
+            ok = bool(machines) and all(m == 'ubuntu-latest' for m in machines)
+            erreurs += not ok
+            print(("  ok  " if ok else "  KO  ") + f"{nom} : job {job} → {j['uses']} : toujours sur une machine GitHub")
+            continue
+        # Dépôts applicatifs : une machine GitHub écrite en dur est permise aussi, elle ne peut pas désigner le serveur
+        ok = j.get('runs-on') == (fixe or ATTENDU) or (not nom.startswith('wisal-deploy/') and j.get('runs-on') == 'ubuntu-latest')
         erreurs += not ok
         print(("  ok  " if ok else "  KO  ") + f"{nom} : job {job} " + ("toujours sur une machine GitHub" if fixe else "sur runner conditionnel"))
     for job, j in w['jobs'].items():

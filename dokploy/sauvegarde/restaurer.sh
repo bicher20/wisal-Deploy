@@ -144,7 +144,7 @@ unset BACKUP_RESTIC_PASSWORD
 case "$CHOIX_DEPOT" in
   externe) DEPOT="$EXTERNE/wisal-restic" ;;
   s3)
-    [ -n "${BACKUP_S3_ENDPOINT:-}" ] && [ -n "${BACKUP_S3_BUCKET:-}" ] || refus "variables BACKUP_S3_* absentes"
+    if [ -z "${BACKUP_S3_ENDPOINT:-}" ] || [ -z "${BACKUP_S3_BUCKET:-}" ]; then refus "variables BACKUP_S3_* absentes"; fi
     export AWS_ACCESS_KEY_ID="${BACKUP_S3_ACCESS_KEY:-}" AWS_SECRET_ACCESS_KEY="${BACKUP_S3_SECRET_KEY:-}" AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-}"
     DEPOT="s3:${BACKUP_S3_ENDPOINT%/}/$BACKUP_S3_BUCKET/$PREFIXE-restic" ;;
   *) echo "--depot : externe ou s3" >&2; exit 2 ;;
@@ -152,15 +152,22 @@ esac
 # --no-lock : la lecture n'écrit aucun verrou, le dépôt peut donc être monté en lecture seule
 r() { restic -r "$DEPOT" --no-lock "$@"; }
 FILTRE=(--host wisal --tag nocturne)
-if [ "$ACTION" = liste ]; then r snapshots "${FILTRE[@]}" --compact; exit 0; fi
+# « incomplete » : des fichiers n'avaient pas pu être lus cette nuit-là. Montrée, jamais choisie par « latest »
+if [ "$ACTION" = liste ]; then r snapshots "${FILTRE[@]}" --tag incomplete --compact; exit 0; fi
 
 # « latest » est remplacé tout de suite par un identifiant : la même photographie sert du début à la fin
 if [ "$PHOTO" = latest ]; then photos=$(r snapshots "${FILTRE[@]}" --json); else photos=$(r snapshots --json "$PHOTO"); fi
 # Une photographie par ligne, la plus récente en dernier (chaque objet commence par sa date)
-photos=$(printf '%s' "$photos" | sed -e 's/^\[//' -e 's/},{"time"/}\n{"time"/g' | sort | tail -n 1)
-ID=$(printf '%s' "$photos" | sed -n 's/.*"short_id":"\([0-9a-f]*\)".*/\1/p')
-DATE=$(printf '%s' "$photos" | sed -n 's/.*"time":"\([0-9T:-]*\).*/\1/p')
+derniere() { sed -e 's/^\[//' -e 's/},{"time"/}\n{"time"/g' | sort | tail -n 1; }
+identifiant() { sed -n 's/.*"short_id":"\([0-9a-f]*\)".*/\1/p'; }
+horodatage() { sed -n 's/.*"time":"\([0-9T:-]*\).*/\1/p'; }
+photos=$(derniere <<<"$photos"); ID=$(identifiant <<<"$photos"); DATE=$(horodatage <<<"$photos")
 [ -n "$ID" ] || refus "photographie « $PHOTO » introuvable dans $DEPOT"
+if [ "$PHOTO" = latest ]; then
+  autre=$(r snapshots --host wisal --tag incomplete --json); autre=$(derniere <<<"$autre")
+  # Un seul fichier illisible, et « latest » recule d'une nuit à chaque échec : le dire, les bases plus récentes sont entières
+  [[ ! "$(horodatage <<<"$autre")" > "$DATE" ]] || log "ATTENTION : photographie incomplète plus récente, $(identifiant <<<"$autre") ($(horodatage <<<"$autre")). Ses bases sont entières ; pour elles : --photographie $(identifiant <<<"$autre")"
+fi
 verrouiller
 
 # ------------------------------------------------------------------ Fichiers
@@ -174,12 +181,17 @@ if [ "$ACTION" = fichiers ]; then
   contenu=$(r ls "$ID" "$STOCKAGE" --recursive --long | awk '$1 ~ /^-/' | wc -l | tr -d ' ')
   [ "$contenu" -gt 0 ] || refus "la photographie $ID ne contient aucun fichier de $STOCKAGE"
   quarantaine=$(find "$STOCKAGE/quarantaine" -type f 2>/dev/null | wc -l | tr -d ' ') || true
-  confirmer RESTAURER "Les photos et documents vont revenir à l'état du $DATE (photographie $ID, $contenu fichiers).
+  retrait=(--delete)
+  if grep -q '"tags":\[[^]]*"incomplete"' <<<"$photos"; then
+    retrait=()  # un fichier absent de la photographie a pu être seulement illisible : ne rien effacer
+    confirmer RESTAURER "Photographie INCOMPLÈTE $ID ($DATE) : des fichiers n'avaient pas pu être lus, ou la sauvegarde s'est arrêtée avant la fin. Ses $contenu fichiers vont être rétablis ; aucun fichier ajouté depuis n'est retiré, et la liste des manquants est dans le journal de cette nuit-là."
+  else confirmer RESTAURER "Les photos et documents vont revenir à l'état du $DATE (photographie $ID, $contenu fichiers).
 Effacés définitivement : tout ce qui a été ajouté depuis, les vignettes (à recréer ensuite) et le dossier quarantaine/ ($quarantaine fichier(s)).
-AUCUNE copie des fichiers actuels n'est gardée : seul un instantané netcup permet de revenir en arrière. Ne continuer que s'il vient d'être fait."
+AUCUNE copie des fichiers actuels n'est gardée : seul un instantané netcup permet de revenir en arrière. Ne continuer que s'il vient d'être fait."; fi
   DEBUT=$SECONDS
-  r restore "$ID" --target "$CIBLE" --include "$STOCKAGE" --delete > /dev/null
+  code=0; r restore "$ID" --target "$CIBLE" --include "$STOCKAGE" ${retrait[@]+"${retrait[@]}"} > /dev/null || code=$?
   if [ "$(id -u)" = 0 ]; then chown -R 1000:1000 "$STOCKAGE"; fi
+  [ "$code" -eq 0 ] || refus "fichiers rétablis EN PARTIE seulement (code restic $code) : relancer la même commande, ou choisir une autre photographie. Ne pas redémarrer le site avant"
   log "fichiers restaurés depuis $ID ($DATE) : $contenu fichiers en $((SECONDS - DEBUT)) s"
   exit 0
 fi

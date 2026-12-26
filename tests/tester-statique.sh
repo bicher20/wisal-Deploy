@@ -3,14 +3,34 @@
 # Test fonctionnel du serveur statique (dokploy/statique/Caddyfile) avec un vrai Caddy 2.10, hors Docker :
 # media (en-têtes, zone privée inaccessible), tuiles (Range 206, CORS limité aux origines Wisal, lien current.pmtiles,
 # fichiers de travail refusés, méthodes), sonde de santé.
-# Usage : CADDY=/chemin/vers/caddy tests/tester-statique.sh   → STATIQUE_TEST_OK
+# Avec Docker : l'image est construite et lancée avec le durcissement du compose, et son Caddy sert aux autres contrôles
+# si CADDY n'est pas donné (Linux).
+# Usage : [CADDY=/chemin/vers/caddy] tests/tester-statique.sh   → STATIQUE_TEST_OK
 set -euo pipefail
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CADDY="${CADDY:-caddy}"
-T="$(mktemp -d)"; PID=""
-trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$T"' EXIT
+T="$(mktemp -d)"; PID=""; IMG="wisal-statique:test-$$"; C="wisal-statique-test-$$"; DOCKER=0
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then DOCKER=1; fi
+nettoyer() {
+  [ -z "$PID" ] || kill "$PID" 2>/dev/null || true
+  [ $DOCKER = 0 ] || { docker rm -f "$C" >/dev/null 2>&1 || true; docker image rm -f "$IMG" >/dev/null 2>&1 || true; }
+  rm -rf "$T"
+}
+trap nettoyer EXIT
 ok() { printf '  ok  %s\n' "$*"; }
 ko() { printf '  KO  %s\n' "$*" >&2; exit 1; }
+
+echo "Image, avec le durcissement du compose (service « statique »)"
+if [ $DOCKER = 1 ]; then
+  docker build -q -t "$IMG" "$ICI/../dokploy/statique" >/dev/null && ok "image construite, Caddyfile valide" || ko "construction de l'image"
+  docker run -d --name "$C" --user 1000:1000 --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 128m \
+    --tmpfs /tmp:size=16m --tmpfs /data:size=16m,uid=1000,gid=1000 --tmpfs /config:size=16m,uid=1000,gid=1000 \
+    -e WISAL_DOMAIN=wisal.ma "$IMG" >/dev/null 2>"$T/docker.log" || { cat "$T/docker.log"; ko "le conteneur durci ne démarre pas"; }
+  pret=0; for _ in $(seq 1 20); do docker exec "$C" wget -q -O /dev/null http://127.0.0.1:8082/sante 2>/dev/null && { pret=1; break; }; sleep 0.5; done
+  [ $pret = 1 ] && ok "Caddy démarre sans root ni capacité, sonde de santé verte" || { docker logs "$C" 2>&1 | tail -n 5; ko "Caddy ne démarre pas sous le durcissement du compose"; }
+  [ "$(docker exec "$C" wget -q -O - http://127.0.0.1:8080/sante)" = ok ] && ok "media répond dans le conteneur" || ko "media dans le conteneur"
+  if [ -z "${CADDY:-}" ] && [ "$(uname)" = Linux ]; then docker cp -q "$C:/usr/bin/caddy" "$T/caddy"; CADDY="$T/caddy"; fi
+else echo "      Docker absent : image non essayée ici (couverte par la CI)"; fi
+CADDY="${CADDY:-caddy}"
 
 mkdir -p "$T/storage/public/immo" "$T/storage/private" "$T/maps"
 echo "photo" > "$T/storage/public/immo/a.webp"

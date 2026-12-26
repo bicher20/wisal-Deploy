@@ -22,11 +22,12 @@ T="$(mktemp -d)"
 bases_de_test() { psql -At -d postgres -c "select datname from pg_database where datname ~ '^dokt_'"; }
 nettoyer() {
   if [ -n "${IMG:-}" ]; then
-    docker rm -f "wisal-sauv-test-$$-verrou" >/dev/null 2>&1 || true
+    docker rm -f -v "wisal-sauv-test-$$-verrou" >/dev/null 2>&1 || true
     for v in fichiers sauvegardes externe; do docker volume rm -f "wisal-sauv-test-$$-$v" >/dev/null 2>&1 || true; done
     docker image rm -f "$IMG" >/dev/null 2>&1 || true
   fi
   [ -z "${PID_HTTP:-}" ] || kill "$PID_HTTP" 2>/dev/null || true
+  [ -z "${PID_S3:-}" ] || kill "$PID_S3" 2>/dev/null || true
   chmod -R u+w "$T" 2>/dev/null || true; rm -rf "$T"
   for b in $(bases_de_test); do dropdb --if-exists --force "$b" >/dev/null 2>&1 || true; done
   psql -q -d postgres -c 'drop role if exists dokt_um' >/dev/null 2>&1 || true
@@ -127,8 +128,11 @@ r check >/dev/null 2>&1 && ok "dépôt cohérent après prune"
 
 echo "6. Vérification hebdomadaire"
 grep -q "vérification d'intégrité" "$T/sortie5.log" && ko "contrôle lancé un autre jour que BACKUP_CHECK_WEEKDAY" || ok "pas de contrôle complet les autres jours"
-"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_CHECK_SUBSET=100% "$SCRIPT" --verifier > "$T/sortie6.log" 2>&1 || { cat "$T/sortie6.log"; ko "vérification"; }
+echo "cv" > "$S/private/cv nom é.pdf"; ATTENDUS=$(find "$S" -type f ! -name '*-sm.webp' ! -name '*.tmp-*' ! -path "$S/quarantaine/*" | wc -l)
+"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_CHECK_SUBSET=100% BACKUP_SAMPLE_FILES=1000 "$SCRIPT" --verifier > "$T/sortie6.log" 2>&1 || { cat "$T/sortie6.log"; ko "vérification"; }
 grep -q "vérification d'intégrité : OK ([1-9][0-9]* fichier(s) restauré(s) à l'identique)" "$T/sortie6.log" && ok "check + restauration test d'un échantillon" || ko "échantillon"
+grep -q "vérification d'intégrité : OK ($ATTENDUS fichier" "$T/sortie6.log" && ok "tous les fichiers comparés, nom avec espace compris" || ko "fichier ignoré par le contrôle ($ATTENDUS attendus)"
+rm -f "$S/private/cv nom é.pdf"
 [ -s "$T/sauvegardes/.derniere-verification" ] && ok "témoin de vérification écrit"
 # Corruption d'un fichier de données du dépôt : la vérification doit échouer
 PACK=$(find "$DEPOT/data" -type f -size +100k | head -1)
@@ -218,6 +222,56 @@ grep -q . "$T/arguments-curl" && ! grep -q 're_FACTICE_test_alerte\|/battement/'
 "${COMMUN[@]}" "${AVIS[@]}" SAUVEGARDE_BASES=dokt_inexistante SAUVEGARDE_URL_ALERTE="http://127.0.0.1:1/injoignable" "$SCRIPT" > "$T/sortie9d.log" 2>&1; R=$?
 [ $R -eq 1 ] && grep -q 'alerte e-mail non envoyée (réponse HTTP 000' "$T/sortie9d.log" && ok "Resend injoignable : échec consigné" || ko "Resend injoignable (code $R)"
 set -e
+
+echo "9 ter. Fichier illisible, une destination sur deux en panne"
+if [ "$(id -u)" = 0 ]; then echo "      en root, tout fichier est lisible : essai du fichier illisible non lancé (couvert par la CI)"
+else
+  AVANT_ID=$(r snapshots --json --tag nocturne | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1)
+  echo "contrat signé" > "$S/private/finance/illisible.pdf"; chmod 000 "$S/private/finance/illisible.pdf"
+  R=0; "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$SCRIPT" > "$T/sortie9e.log" 2>&1 || R=$?
+  [ $R -eq 1 ] && grep -q 'illisible.pdf' "$T/sortie9e.log" && ok "fichier illisible : échec, fichier nommé" || { cat "$T/sortie9e.log"; ko "fichier illisible (code $R)"; }
+  [ "$(r snapshots --json --tag nocturne | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1)" = "$AVANT_ID" ] && [ "$(r snapshots --json --tag incomplete | grep -o '"short_id"' | wc -l)" -eq 1 ] \
+    && ok "photographie gardée à part (« incomplete »), « latest » reste la dernière bonne" || { r snapshots; ko "photographie incomplète prise pour une bonne"; }
+  "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$RESTAURER" liste | grep -q incomplete && ok "« liste » la montre avec son étiquette" || ko "photographie incomplète absente de la liste"
+  mkdir -p "$T/cible-inc$S/private/finance"; echo "contrat signé" > "$T/cible-inc$S/private/finance/illisible.pdf"
+  INC=$(r snapshots --json --tag incomplete | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4)
+  echo RESTAURER | "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" RESTAURATION_CIBLE="$T/cible-inc" "$RESTAURER" fichiers --photographie "$INC" > "$T/sortie9f.log" 2>&1 || { cat "$T/sortie9f.log"; ko "restauration d'une photographie incomplète"; }
+  grep -q 'INCOMPLÈTE' "$T/sortie9f.log" && [ -s "$T/cible-inc$S/private/finance/illisible.pdf" ] && [ -s "$T/cible-inc$S/private/finance/bilan.pdf" ] && ok "la restaurer le dit et n'efface pas le fichier manquant" || { cat "$T/sortie9f.log"; ko "fichier manquant effacé"; }
+  # Le plus récent des deux, sans le dire, ferait perdre une nuit de saisies à qui restaure les bases avec « latest »
+  "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$RESTAURER" essai > "$T/sortie9h.log" 2>&1 || { cat "$T/sortie9h.log"; ko "essai avec « latest »"; }
+  grep -q "ATTENTION : photographie incomplète plus récente, $INC " "$T/sortie9h.log" && ok "« latest » signale la photographie incomplète plus récente" || { cat "$T/sortie9h.log"; ko "photographie plus récente passée sous silence"; }
+  # Coupure du dépôt juste après la photographie : le changement d'étiquette échoue
+  mkdir -p "$T/coupe"
+  # shellcheck disable=SC2016  # développé dans le faux restic
+  printf '#!/bin/bash\nfor a; do [ "$a" != tag ] || exit 1; done\nexec "%s" "$@"\n' "$(command -v restic)" > "$T/coupe/restic"; chmod +x "$T/coupe/restic"
+  for i in $(seq 30); do echo x > "$S/private/finance/ill-$i.pdf"; done; chmod 000 "$S"/private/finance/ill-*; R=0
+  "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" PATH="$T/coupe:$PATH" "$SCRIPT" > "$T/sortie9i.log" 2>&1 || R=$?
+  [ $R -eq 1 ] && [ "$(r snapshots --json --tag nocturne | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1)" = "$AVANT_ID" ] && ok "dépôt coupé après la photographie : elle ne passe pas pour une bonne" || { cat "$T/sortie9i.log"; ko "photographie incomplète étiquetée « nocturne » (code $R)"; }
+  [ "$(grep -o 'ill-[0-9]*\.pdf' "$T/sortie9i.log" | sort -u | wc -l)" -eq 30 ] && ok "les 30 fichiers illisibles sont tous nommés" || ko "liste des fichiers illisibles tronquée"
+  rm -f "$S"/private/finance/ill-*
+  # Restauration en partie : un dossier de la cible refuse l'écriture
+  rm -f "$T/cible-inc$S/private/finance/bilan.pdf"; chmod 500 "$T/cible-inc$S/private/finance"; R=0
+  echo RESTAURER | "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" RESTAURATION_CIBLE="$T/cible-inc" "$RESTAURER" fichiers --photographie "$INC" > "$T/sortie9j.log" 2>&1 || R=$?
+  chmod 700 "$T/cible-inc$S/private/finance"
+  [ $R -eq 1 ] && grep -q 'EN PARTIE' "$T/sortie9j.log" && ok "fichiers rétablis en partie : échec annoncé, relance conseillée" || { cat "$T/sortie9j.log"; ko "restauration partielle non annoncée (code $R)"; }
+  chmod 640 "$S/private/finance/illisible.pdf"; rm -f "$S/private/finance/illisible.pdf"
+fi
+cat > "$T/faux-s3.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def repondre(self):
+        open(sys.argv[2], "a").write(self.path + "\n")
+        self.send_response(403); self.send_header("Content-Length", "0"); self.end_headers()
+    do_GET = do_HEAD = do_PUT = do_POST = repondre
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+PORT_S3=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+: > "$T/appels-s3"; python3 "$T/faux-s3.py" "$PORT_S3" "$T/appels-s3" & PID_S3=$!
+mv "$DEPOT/config" "$T/config-garde"; head -c 155 /dev/zero > "$DEPOT/config"; rm -f "$T/sauvegardes/.derniere-reussite"; R=0
+"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_S3_ENDPOINT="http://127.0.0.1:$PORT_S3" BACKUP_S3_BUCKET=essai BACKUP_S3_ACCESS_KEY=a BACKUP_S3_SECRET_KEY=b timeout 120 "$SCRIPT" > "$T/sortie9g.log" 2>&1 || R=$?
+mv -f "$T/config-garde" "$DEPOT/config"; kill "$PID_S3" 2>/dev/null || true
+[ $R -eq 1 ] && grep -q '^/essai/' "$T/appels-s3" && [ ! -e "$T/sauvegardes/.derniere-reussite" ] && ok "Storage Space abîmé : la copie S3 est tentée quand même, la nuit reste un échec" || { cat "$T/sortie9g.log"; ko "une destination en panne prive de l'autre (code $R)"; }
 
 echo "9 bis. Disques (df remplacé : occupations choisies)"
 # Sans mot de passe, la sauvegarde est refusée tout de suite : la mesure des disques doit avoir lieu quand même
@@ -394,7 +448,7 @@ if [[ "$PGHOST" != /* ]] && command -v docker >/dev/null 2>&1 && docker info >/d
   # Verrou tenu par une autre opération, dans un autre conteneur
   docker run -d --rm --name "$V-verrou" -v "$V-sauvegardes:/sauvegardes" --entrypoint bash "$IMG" -c 'exec 9>>/sauvegardes/.verrou-sauvegarde; flock 9; sleep 120' >/dev/null; sleep 2
   guide -v "$V-sauvegardes:/sauvegardes" > "$T/sortie12e.log" 2>&1 && ko "verrou commun ignoré" || { grep -q 'déjà en cours' "$T/sortie12e.log" && ok "sauvegarde en cours dans un autre conteneur : restauration des fichiers refusée" || { cat "$T/sortie12e.log"; ko "verrou commun"; }; }
-  docker rm -f "$V-verrou" >/dev/null
+  docker rm -f -v "$V-verrou" >/dev/null
   # Serveur neuf : verrou et journal pas encore créés, la commande tourne en root
   docker run --rm --user 0:0 -v "$V-sauvegardes:/sauvegardes" --entrypoint sh "$IMG" -c 'rm -f /sauvegardes/.verrou-sauvegarde /sauvegardes/journal.log'
   guide -v "$V-sauvegardes:/sauvegardes" > "$T/sortie12c.log" 2>&1 || { cat "$T/sortie12c.log"; ko "restauration des fichiers par la commande du guide"; }

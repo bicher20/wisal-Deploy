@@ -24,6 +24,8 @@
 #  - S3 compatible si BACKUP_S3_BUCKET est renseigné → s3:<endpoint>/<bucket>/<préfixe>-restic ;
 #  - aucune destination externe : dépôt de secours sur le serveur (/sauvegardes/depot-local), code 3 et alerte ; refusé, code 1,
 #    si le disque du serveur est à 90 % ou plus : le remplir arrêterait PostgreSQL et le site.
+# Une destination en échec n'arrête pas l'autre, mais la nuit compte comme un échec (code 1, alerte, pas de témoin).
+# Fichiers illisibles : échec aussi ; la photographie est gardée sous l'étiquette « incomplete », jamais sous « nocturne ».
 # Codes de sortie : 0 réussite complète ; 1 échec ; 3 sauvegarde locale seulement (AUCUNE destination externe).
 # Lancement manuel (Dokploy → service « sauvegarde » → Terminal) : wisal-sauvegarde [--verifier]
 set -Eeuo pipefail
@@ -48,6 +50,7 @@ URL_ALERTE="${SAUVEGARDE_URL_ALERTE:-https://api.resend.com/emails}"
 JOURNAL="$RACINE/journal.log"
 HOTE=wisal
 ETIQUETTE=nocturne
+INCOMPLETE=incomplete  # étiquette de départ : gardée s'il manque des fichiers illisibles, jamais prise pour une bonne
 FORCER_CONTROLE=0
 [ "${1:-}" = "--verifier" ] && FORCER_CONTROLE=1
 
@@ -133,7 +136,7 @@ echec() {
 }
 trap 'echec $LINENO' ERR
 
-entier() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le "$3" ] || { log "$1 invalide : « $2 » (entier de 0 à $3)"; alerte "réglage invalide"; exit 1; }; }
+entier() { if ! { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le "$3" ]; }; then log "$1 invalide : « $2 » (entier de 0 à $3)"; alerte "réglage invalide"; exit 1; fi; }
 
 # --- Disques, d'abord : même si la sauvegarde est refusée ou échoue ensuite, et sans jamais l'empêcher
 EXTERNE_ETAT=$(etat_externe) || EXTERNE_ETAT=non
@@ -164,7 +167,7 @@ fi
 rmdir "$RACINE/.verrou" 2>/dev/null || true
 
 # --- Destinations
-DEPOTS=()
+DEPOTS=(); ECHOUES=0
 EXTERNES=0
 if [ "$EXTERNE_ETAT" = bloque ]; then log "stockage externe : ne répond pas, sauvegarde sans lui"; alerte "le stockage externe ne répond pas"; fi
 if [ "$EXTERNE_ETAT" = oui ]; then DEPOTS+=("$EXTERNE/wisal-restic"); EXTERNES=$((EXTERNES + 1)); fi
@@ -212,13 +215,29 @@ done
 EXCLUSIONS=(--exclude '*-sm.webp' --exclude '*.tmp-*' --exclude "$STOCKAGE/quarantaine")
 CONTROLE=0
 { [ "$FORCER_CONTROLE" -eq 1 ] || [ "$(date -u +%u)" = "$JOUR_CONTROLE" ]; } && CONTROLE=1
-for depot in "${DEPOTS[@]}"; do
+sauver() {
+  local depot="$1" DEBUT code photo base f ECH COMPARES ERREURS
   ouvrir_depot "$depot"
   log "sauvegarde incrémentale vers $depot"
   DEBUT=$(date -u +%s)
-  restic -r "$depot" backup --host "$HOTE" --tag "$ETIQUETTE" --no-scan "${EXCLUSIONS[@]}" "$TRAVAIL" "$STOCKAGE" > "$RACINE/.restic.log" 2>&1 \
-    || { tail -n 20 "$RACINE/.restic.log" | tee -a "$JOURNAL"; false; }
-  grep -E '^(Files:|Dirs:|Added to the repository:|processed|snapshot [0-9a-f]+ saved)' "$RACINE/.restic.log" | sed 's/^/    /' | tee -a "$JOURNAL"
+  code=0
+  # Naît « incomplete », devient « nocturne » une fois entière : un arrêt ou une coupure entre les deux ne laisse jamais une
+  # photographie incomplète en tête, qui ferait effacer les fichiers manquants par « wisal-restauration fichiers »
+  restic -r "$depot" backup --host "$HOTE" --tag "$INCOMPLETE" --no-scan "${EXCLUSIONS[@]}" "$TRAVAIL" "$STOCKAGE" > "$RACINE/.restic.log" 2>&1 || code=$?
+  if [ "$code" -ne 0 ]; then
+    # Code 3 : des fichiers n'ont pas pu être lus, mais restic garde la photographie, dont les bases restent utilisables
+    if [ "$code" -eq 3 ]; then
+      ERREURS=$(grep -c '^error: ' "$RACINE/.restic.log" || true)
+      grep '^error: ' "$RACINE/.restic.log" | sed -n '1,500p' | tee -a "$JOURNAL"
+      log "$ERREURS fichier(s) ou dossier(s) illisible(s) (ci-dessus, 500 au plus) : photographie étiquetée « $INCOMPLETE », bases comprises"
+    else tail -n 20 "$RACINE/.restic.log" | tee -a "$JOURNAL"; fi
+    false
+  fi
+  photo=$(sed -n 's/^snapshot \([0-9a-f]*\) saved.*/\1/p' "$RACINE/.restic.log")
+  [ -n "$photo" ]
+  restic -r "$depot" tag --set "$ETIQUETTE" "$photo" > /dev/null
+  # L'identifiant change avec l'étiquette : celui de restic n'est pas recopié au journal
+  grep -E '^(Files:|Dirs:|Added to the repository:|processed)' "$RACINE/.restic.log" | sed 's/^/    /' | tee -a "$JOURNAL"
   # Relecture quotidienne : la base sauvegardée est déchiffrée depuis le dépôt et relue EN ENTIER (pg_restore vers
   # /dev/null : structure et données), ce qui vérifie aussi les morceaux du dépôt qui la composent
   for base in $BASES; do
@@ -226,7 +245,8 @@ for depot in "${DEPOTS[@]}"; do
   done
   log "relecture des bases depuis le dépôt : OK"
   log "rotation : $GARDE_J quotidiennes, $GARDE_S hebdomadaires, $GARDE_M mensuelles"
-  restic -r "$depot" forget --host "$HOTE" --tag "$ETIQUETTE" --group-by host,tags \
+  # Deux étiquettes, deux groupes : les photographies incomplètes ne prennent la place d'aucune bonne
+  restic -r "$depot" forget --host "$HOTE" --tag "$ETIQUETTE" --tag "$INCOMPLETE" --group-by host,tags \
     --keep-daily "$GARDE_J" --keep-weekly "$GARDE_S" --keep-monthly "$GARDE_M" --prune > "$RACINE/.restic.log" 2>&1 \
     || { tail -n 20 "$RACINE/.restic.log" | tee -a "$JOURNAL"; false; }
   log "photographies conservées : $(restic -r "$depot" snapshots --host "$HOTE" --tag "$ETIQUETTE" --compact | grep -c '^[0-9a-f]\{8\} ')"
@@ -240,10 +260,10 @@ for depot in "${DEPOTS[@]}"; do
     # (un fichier modifié ou supprimé depuis la sauvegarde est ignoré, il n'est pas comparable)
     ECH="$RACINE/.echantillon"; rm -rf "$ECH"; mkdir -p "$ECH"
     restic -r "$depot" ls --host "$HOTE" --tag "$ETIQUETTE" --long --recursive latest "$STOCKAGE" 2>/dev/null \
-      | awk '$1 ~ /^-/ {print $NF}' | shuf -n "$ECHANTILLON" > "$ECH/liste" || true
+      | sed -n 's|^-[^/]*\(/.*\)$|\1|p' | shuf -n "$ECHANTILLON" > "$ECH/liste" || true
     COMPARES=0
     while IFS= read -r f; do
-      [ -n "$f" ] && [ -f "$f" ] || continue
+      if [ -z "$f" ] || [ ! -f "$f" ]; then continue; fi
       restic -r "$depot" dump --host "$HOTE" --tag "$ETIQUETTE" latest "$f" > "$ECH/fichier"
       if cmp -s "$ECH/fichier" "$f"; then COMPARES=$((COMPARES + 1));
       elif [ "$(stat -c %Y "$f")" -lt "$DEBUT" ]; then
@@ -254,13 +274,23 @@ for depot in "${DEPOTS[@]}"; do
     log "vérification d'intégrité : OK ($COMPARES fichier(s) restauré(s) à l'identique)"
     date -u +%s > "$RACINE/.derniere-verification"
   fi
+}
+# Chaque destination à part : un dépôt abîmé ou plein n'empêche pas la copie vers l'autre
+for depot in "${DEPOTS[@]}"; do
+  trap - ERR; set +e
+  ( set -e; trap 'log "ÉCHEC (ligne $LINENO) vers $depot"; exit 1' ERR; sauver "$depot" ); RESULTAT=$?
+  set -e; trap 'echec $LINENO' ERR
+  [ "$RESULTAT" -eq 0 ] || ECHOUES=$((ECHOUES + 1))
 done
+[ "$ECHOUES" -eq 0 ] || { log "$ECHOUES destination(s) en échec sur ${#DEPOTS[@]}"; false; }
 rm -f "$RACINE/.restic.log"
 nettoyer
 
 # --- Ancien format (archives .age complètes d'avant le 20/12/2026) : expirent selon l'ancienne règle puis disparaissent
 find "$RACINE" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_RETENTION_DAYS:-14}" -exec rm -rf {} + 2>/dev/null || true
-[ "$EXTERNE_ETAT" != bloque ] && [ -d "$EXTERNE/wisal" ] && find "$EXTERNE/wisal" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_REMOTE_RETENTION_DAYS:-60}" -exec rm -rf {} + 2>/dev/null || true
+if [ "$EXTERNE_ETAT" != bloque ] && [ -d "$EXTERNE/wisal" ]; then
+  find "$EXTERNE/wisal" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_REMOTE_RETENTION_DAYS:-60}" -exec rm -rf {} + 2>/dev/null || true
+fi
 
 # Journal : les 5 000 dernières lignes
 tail -n 5000 "$JOURNAL" > "$JOURNAL.tmp" && mv "$JOURNAL.tmp" "$JOURNAL"

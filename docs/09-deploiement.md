@@ -450,6 +450,7 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `EMAIL_FROM` | expéditeur | fixe | `Wisal <noreply@mail.wisal.ma>` |
 | `RESEND_WEBHOOK_SECRET` | signature des retours Resend (délivré, rejeté, plainte → journal des e-mails et liste de suppression) ; vide = webhook refusé | Resend → *Webhooks* → *Add endpoint* : URL `https://api.wisal.ma/api/webhooks/resend`, événements `email.*` (au moins sent, delivered, delivery_delayed, bounced, complained, failed) → copier le *Signing secret* (`whsec_…`) et le saisir **dans Dokploy uniquement, jamais dans le dépôt** | `whsec_FACTICE…` |
 | `EMAIL_ASSETS_URL` | adresse publique du logo des e-mails ; vide = `https://api.wisal.ma/email-assets` (servi par l'API). Si elle ne répond pas, le logo part en pièce jointe en ligne | fixe ; laisser vide sauf CDN dédié | vide |
+| `EMAIL_RATE_PER_SECOND` | e-mails par seconde remis à Resend, de 1 à 10 ; vide = 5. Au-delà de 5, les pointes peuvent dépasser la limite de Resend (10) : l'envoi est alors repris quelques secondes plus tard, sans perte | fixe ; laisser vide |
 | `GOOGLE_CLIENT_ID` | bouton « Continuer avec Google » (public, pas un secret) | Google Cloud → Identifiants → client OAuth « Web » | `000000-factice.apps.googleusercontent.com` |
 | `GOOGLE_MAPS_BROWSER_KEY` | carte Google dans le navigateur | Google Cloud → clé « Wisal - navigateur (Maps JS) » ; vide = carte Wisal | `AIza…FACTICE` |
 | `GOOGLE_MAPS_MAP_ID` | style de carte Google (facultatif) | Google Cloud → Map Management | vide |
@@ -469,6 +470,7 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `UMAMI_DASHBOARD_URL` | facultatif : lien « Tableau Umami » de l'admin | défaut `https://stats.<domaine>` | (absente) |
 | `UMAMI_SALT_ROTATION` | facultatif : renouvellement du sel des identifiants de visite (`month` par défaut ; `day` = plus discret, visiteurs uniques moins précis) | décision juridique | (absente) |
 | `GOOGLE_SEARCH_CONSOLE_CREDENTIALS` | clé JSON du compte de service Google Search Console (onglet Référencement, lecture seule) ; vide = onglet « non connecté » | § 22.3 ; coller le JSON (une ligne) ou son encodage base64, **jamais dans le dépôt ni un chat** | vide |
+| `DATABASE_TIMEOUT_MS` | délai maximal d'une connexion et d'une requête de l'API à PostgreSQL (ms, de 1000 à 120000) ; au-delà, réponse 503. Le worker et les migrations ne sont pas bornés | facultatif ; une API antérieure à cette variable l'ignore | `10000` |
 | `VISUELS_FOURNISSEUR` | studio visuel de l'admin : `sdcpp` (serveur stable-diffusion.cpp séparé), `openai` (API d'images, payante) ou `factice` (aplats de test, **jamais en production**) ; aucun service de génération dans ce compose | défaut sûr `sdcpp` sans `SDCPP_URL` : studio « indisponible » | (absente) |
 | `VISUELS_FACTICE_AUTORISE` | `true` autorise `factice` malgré `NODE_ENV=production` (recette, essais seulement ; API ≥ PR backend #61) | | `false` |
 | `VISUELS_DELAI_MS` | délai maximal d'un appel au fournisseur (ms), 2 essais | sur CPU, stable-diffusion.cpp peut dépasser 120 s par image : mesurer avant de choisir | `120000` |
@@ -602,6 +604,8 @@ Principe : **on ne déploie jamais « ce qu'il y a sur main »**, mais des versi
    git pull
    bash scripts/versions.sh publier             # contrôles puis branche « production » de chaque dépôt → VERSIONS_PUBLIEES
    ```
+   **Après une coupure du réseau**, relancer la même commande : `pr` reprend la branche déjà envoyée si elle contient exactement votre fichier, `publier` termine. Si votre fichier est déjà celui de `main`, `pr` n'ouvre rien : il montre les branches restées sans PR (date, versions) et la commande pour ouvrir celle que vous choisissez. `versions.sh` ne voit que GitHub, pas le serveur : si `publier` répond que les branches étaient déjà à jour, vérifier ce qui tourne avec `bash ~/wisal-doctor.sh --seulement services` (`--recette` pour la recette) avant de conclure que tout est déployé.
+
    `proposer --depuis-recette` lit la recette notée dans `main` et vérifie que c'est bien elle qui est publiée ; un essai resté sur votre ordinateur est ignoré. Sans cette option, `proposer` prend le dernier `main` de chaque dépôt (ou `front=main` pour une seule application, `backend=v1.4.0` pour une étiquette) et avertit que ces versions n'ont pas été essayées : à garder pour la recette, ou pour une correction urgente assumée, écrite dans la PR.
 
    `publier` refuse (sans rien toucher) si `versions.env` n'est pas celui de `main`, si un commit n'est pas sur `main` de son dépôt, ou si sa CI n'est pas verte. **CI verte** veut dire : les contrôles `qualite`, `secrets` et `dependances` de **GitHub Actions** sont présents et réussis ; à défaut, le statut exact `ci-locale` (CI locale, quand Actions ne tourne pas). Le statut d'un autre service ne compte jamais, et un contrôle en échec, quel qu'il soit, fait toujours refuser. `--sans-controle-ci` passe outre en connaissance de cause ; écrire la raison dans la PR. Cas prévu : revenir à un commit trop ancien pour avoir ces trois contrôles. **Avant chaque publication** : `bash scripts/versions.sh publier --simulation` (mêmes contrôles, rien n'est écrit sur GitHub ; `SIMULATION_OK`, code 1 si un contrôle échoue). Première publication : `etat` indique « branche … absente » et `publier` crée les branches.
@@ -871,6 +875,7 @@ Il faut sur le disque de PostgreSQL une place libre un peu supérieure à la tai
    echo "$P"; docker exec "$(c sauvegarde)" wisal-restauration liste      # une ligne pour P, puis les photographies
    ```
    Choisir l'identifiant d'une photographie **antérieure à l'incident**. Pas `latest` les yeux fermés : la sauvegarde de la nuit suivante contient déjà les données abîmées.
+   Une photographie étiquetée `incomplete` vient d'une nuit où des fichiers n'ont pas pu être lus (alerte « échec ») : ses bases sont complètes, ses fichiers non. `latest` ne la choisit jamais, et signale celle qui est plus récente ; avec elle, l'étape 5 rétablit les fichiers présents mais ne retire rien.
 3. **Arrêter ce qui écrit**, dans cet ordre ; PostgreSQL, Redis et `sauvegarde` restent allumés. Le site affiche des erreurs à partir d'ici.
    ```bash
    docker stop -t 40 $(c worker); docker stop $(c api) $(c umami) $(c openfga)
@@ -903,7 +908,7 @@ Il faut sur le disque de PostgreSQL une place libre un peu supérieure à la tai
 
 **Copie S3** au lieu du Storage Space : ajouter `--depot s3` à `liste` et `bases` ; pour les fichiers, ajouter aussi à `docker run` les variables `-e BACKUP_S3_ENDPOINT -e BACKUP_S3_BUCKET -e BACKUP_S3_PREFIX -e BACKUP_S3_ACCESS_KEY -e BACKUP_S3_SECRET_KEY` (exportées avant dans la session).
 
-**Un seul fichier perdu** : dans le conteneur `sauvegarde`, `export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"; restic -r /externe/wisal-restic --no-lock restore latest --target /sauvegardes/extrait --include /donnees/storage/private/…`, le recopier avec `docker cp`, puis supprimer `/sauvegardes/extrait`.
+**Un seul fichier perdu** : dans le conteneur `sauvegarde`, `export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"; restic -r /externe/wisal-restic --no-lock restore latest --host wisal --tag nocturne --target /sauvegardes/extrait --include /donnees/storage/private/…`, le recopier avec `docker cp`, puis supprimer `/sauvegardes/extrait`.
 
 **Test mensuel, sans toucher à la production** : `docker exec "$(c sauvegarde)" wisal-restauration essai` restaure les trois bases dans des bases temporaires, compare le nombre de lignes de chaque table avec la production, affiche la durée, puis efface tout. Aucun service à arrêter ; la place libre est contrôlée avant. Noter la date et la durée.
 
@@ -1152,6 +1157,7 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 7. *Traefik File System* → `dynamic/wisal-recette.yml` ← contenu de `dokploy/traefik/wisal-recette.yml`.
 8. Deploy, un à la fois : `wisal-recette`, puis `wisal-admin-test`. Terminal du conteneur `api` de la recette (ci-dessous), connexion à l'admin, partenaires d'essai, puis Deploy de `wisal-front-test`.
    ```sh
+   ids=$(node dist/scripts/authz-sync.js) && eval "$ids"   # identifiants OpenFGA, sinon les données d'exemple sont refusées
    node dist/scripts/seed-legal.js
    node dist/scripts/seed-demo-client.js       # données d'exemple (3 à 5 par catégorie, badge « Exemple »)
    cat /tmp/comptes-demo.txt && rm /tmp/comptes-demo.txt   # comptes de démonstration : les noter dans le gestionnaire de mots de passe

@@ -92,6 +92,9 @@ jobs:
       # Seule image construite en CI : petite (Gatus + busybox, ~55 Mo, versions épinglées par digest), moins d'une minute
       - name: "Supervision (Gatus : image, durcissement, sondes, alertes)"
         run: bash tests/tester-supervision.sh
+      # Photos et cartes : image lancée avec le durcissement du compose, puis en-têtes, Range et CORS avec son Caddy
+      - name: "Serveur statique (Caddy : image, durcissement, médias, tuiles)"
+        run: bash tests/tester-statique.sh
       # Préparation de la mesure d'audience (base umami sur un vrai PostgreSQL si disponible, mot de passe admin Umami)
       - name: Mesure d'audience (dokploy/umami)
         run: bash tests/tester-umami.sh
