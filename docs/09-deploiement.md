@@ -1157,6 +1157,7 @@ Une copie de Wisal **sur le même serveur**, pour tester une version (ou une bra
 7. *Traefik File System* → `dynamic/wisal-recette.yml` ← contenu de `dokploy/traefik/wisal-recette.yml`.
 8. Deploy, un à la fois : `wisal-recette`, puis `wisal-admin-test`. Terminal du conteneur `api` de la recette (ci-dessous), connexion à l'admin, partenaires d'essai, puis Deploy de `wisal-front-test`.
    ```sh
+   ids=$(node dist/scripts/authz-sync.js) && eval "$ids"   # identifiants OpenFGA, sinon les données d'exemple sont refusées
    node dist/scripts/seed-legal.js
    node dist/scripts/seed-demo-client.js       # données d'exemple (3 à 5 par catégorie, badge « Exemple »)
    cat /tmp/comptes-demo.txt && rm /tmp/comptes-demo.txt   # comptes de démonstration : les noter dans le gestionnaire de mots de passe
