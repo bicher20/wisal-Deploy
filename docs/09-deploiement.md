@@ -874,6 +874,7 @@ Il faut sur le disque de PostgreSQL une place libre un peu supérieure à la tai
    echo "$P"; docker exec "$(c sauvegarde)" wisal-restauration liste      # une ligne pour P, puis les photographies
    ```
    Choisir l'identifiant d'une photographie **antérieure à l'incident**. Pas `latest` les yeux fermés : la sauvegarde de la nuit suivante contient déjà les données abîmées.
+   Une photographie étiquetée `incomplete` vient d'une nuit où des fichiers n'ont pas pu être lus (alerte « échec ») : ses bases sont complètes, ses fichiers non. `latest` ne la choisit jamais ; avec elle, l'étape 5 rétablit les fichiers présents mais ne retire rien.
 3. **Arrêter ce qui écrit**, dans cet ordre ; PostgreSQL, Redis et `sauvegarde` restent allumés. Le site affiche des erreurs à partir d'ici.
    ```bash
    docker stop -t 40 $(c worker); docker stop $(c api) $(c umami) $(c openfga)

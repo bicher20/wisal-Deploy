@@ -27,6 +27,7 @@ nettoyer() {
     docker image rm -f "$IMG" >/dev/null 2>&1 || true
   fi
   [ -z "${PID_HTTP:-}" ] || kill "$PID_HTTP" 2>/dev/null || true
+  [ -z "${PID_S3:-}" ] || kill "$PID_S3" 2>/dev/null || true
   chmod -R u+w "$T" 2>/dev/null || true; rm -rf "$T"
   for b in $(bases_de_test); do dropdb --if-exists --force "$b" >/dev/null 2>&1 || true; done
   psql -q -d postgres -c 'drop role if exists dokt_um' >/dev/null 2>&1 || true
@@ -218,6 +219,39 @@ grep -q . "$T/arguments-curl" && ! grep -q 're_FACTICE_test_alerte\|/battement/'
 "${COMMUN[@]}" "${AVIS[@]}" SAUVEGARDE_BASES=dokt_inexistante SAUVEGARDE_URL_ALERTE="http://127.0.0.1:1/injoignable" "$SCRIPT" > "$T/sortie9d.log" 2>&1; R=$?
 [ $R -eq 1 ] && grep -q 'alerte e-mail non envoyée (réponse HTTP 000' "$T/sortie9d.log" && ok "Resend injoignable : échec consigné" || ko "Resend injoignable (code $R)"
 set -e
+
+echo "9 ter. Fichier illisible, une destination sur deux en panne"
+if [ "$(id -u)" = 0 ]; then echo "      en root, tout fichier est lisible : essai du fichier illisible non lancé (couvert par la CI)"
+else
+  AVANT_ID=$(r snapshots --json --tag nocturne | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1)
+  echo "contrat signé" > "$S/private/finance/illisible.pdf"; chmod 000 "$S/private/finance/illisible.pdf"
+  R=0; "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$SCRIPT" > "$T/sortie9e.log" 2>&1 || R=$?
+  [ $R -eq 1 ] && grep -q 'illisible.pdf' "$T/sortie9e.log" && ok "fichier illisible : échec, fichier nommé" || { cat "$T/sortie9e.log"; ko "fichier illisible (code $R)"; }
+  [ "$(r snapshots --json --tag nocturne | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1)" = "$AVANT_ID" ] && [ "$(r snapshots --json --tag incomplete | grep -o '"short_id"' | wc -l)" -eq 1 ] \
+    && ok "photographie gardée à part (« incomplete »), « latest » reste la dernière bonne" || { r snapshots; ko "photographie incomplète prise pour une bonne"; }
+  "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$RESTAURER" liste | grep -q incomplete && ok "« liste » la montre avec son étiquette" || ko "photographie incomplète absente de la liste"
+  mkdir -p "$T/cible-inc$S/private/finance"; echo "contrat signé" > "$T/cible-inc$S/private/finance/illisible.pdf"
+  INC=$(r snapshots --json --tag incomplete | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4)
+  echo RESTAURER | "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" RESTAURATION_CIBLE="$T/cible-inc" "$RESTAURER" fichiers --photographie "$INC" > "$T/sortie9f.log" 2>&1 || { cat "$T/sortie9f.log"; ko "restauration d'une photographie incomplète"; }
+  grep -q 'INCOMPLÈTE' "$T/sortie9f.log" && [ -s "$T/cible-inc$S/private/finance/illisible.pdf" ] && [ -s "$T/cible-inc$S/private/finance/bilan.pdf" ] && ok "la restaurer le dit et n'efface pas le fichier manquant" || { cat "$T/sortie9f.log"; ko "fichier manquant effacé"; }
+  chmod 640 "$S/private/finance/illisible.pdf"; rm -f "$S/private/finance/illisible.pdf"
+fi
+cat > "$T/faux-s3.py" <<'PY'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def repondre(self):
+        open(sys.argv[2], "a").write(self.path + "\n")
+        self.send_response(403); self.send_header("Content-Length", "0"); self.end_headers()
+    do_GET = do_HEAD = do_PUT = do_POST = repondre
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+PORT_S3=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+: > "$T/appels-s3"; python3 "$T/faux-s3.py" "$PORT_S3" "$T/appels-s3" & PID_S3=$!
+mv "$DEPOT/config" "$T/config-garde"; head -c 155 /dev/zero > "$DEPOT/config"; rm -f "$T/sauvegardes/.derniere-reussite"; R=0
+"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_S3_ENDPOINT="http://127.0.0.1:$PORT_S3" BACKUP_S3_BUCKET=essai BACKUP_S3_ACCESS_KEY=a BACKUP_S3_SECRET_KEY=b timeout 120 "$SCRIPT" > "$T/sortie9g.log" 2>&1 || R=$?
+mv -f "$T/config-garde" "$DEPOT/config"; kill "$PID_S3" 2>/dev/null || true
+[ $R -eq 1 ] && grep -q '^/essai/' "$T/appels-s3" && [ ! -e "$T/sauvegardes/.derniere-reussite" ] && ok "Storage Space abîmé : la copie S3 est tentée quand même, la nuit reste un échec" || { cat "$T/sortie9g.log"; ko "une destination en panne prive de l'autre (code $R)"; }
 
 echo "9 bis. Disques (df remplacé : occupations choisies)"
 # Sans mot de passe, la sauvegarde est refusée tout de suite : la mesure des disques doit avoir lieu quand même
