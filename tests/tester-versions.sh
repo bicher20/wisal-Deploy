@@ -334,8 +334,9 @@ for i in 1 2; do coupe $i publier; injoignable && [[ $(nb_ecritures) == "$n" ]] 
 coupe 1 etat; injoignable && ! grep -q 'non publiable' "$TMP/coupe"; verifier $? "etat, coupure à la lecture de la CI : pas de version dite non publiable (J3)"
 touch "$E/checks_absents"; relance publier; rm -f "$E/checks_absents"
 [[ $code == 1 ]] && grep -q 'introuvable dans ce dépôt' "$TMP/relance" && ! grep -q 'sans-controle-ci' "$TMP/relance"; verifier $? "publier, commit absent du dépôt : dit introuvable, sans conseiller --sans-controle-ci"
-# J2 : branche envoyée, PR non ouverte ($1 : panne simulée)
-panne_pr() { propre; V proposer front="$B1" >/dev/null 2>&1; cp "$D/versions.env" "$TMP/voulu"; touch "$E/$1"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "${E:?}/${1:?}"; b="$(envoyees)"; n=$(nb_pr); }
+# J2 : branche envoyée, PR non ouverte ($1 : panne simulée). Une seconde d'attente : deux pannes de même contenu dans la même
+# seconde donneraient le même commit, donc le même nom de branche, et la seconde hériterait de la PR de la première
+panne_pr() { propre; sleep 1; V proposer front="$B1" >/dev/null 2>&1; cp "$D/versions.env" "$TMP/voulu"; touch "$E/$1"; V pr >"$TMP/pr2" 2>&1; code=$?; rm -f "${E:?}/${1:?}"; b="$(envoyees)"; n=$(nb_pr); }
 commit front "$B1" "$B1"
 panne_pr refus_pr; [[ $code == 1 && -n "$b" ]] && cmp -s "$D/versions.env" "$TMP/voulu"; verifier $? "pr non ouverte : versions.env garde les versions voulues (J2)"
 relance pr; [[ $code == 0 && $(nb_pr) == $((n + 1)) && "$(envoyees)" == "$b" && "$(cat "$E/pr_branche")" == "$b" ]] && grep -q VERSIONS_PR_OUVERTE "$TMP/relance" && grep -q "^Versions production : front" "$E/pr_texte" && grep -q 'wisal-front/compare/' "$E/pr_texte" && git -C "$D" diff --quiet HEAD
