@@ -67,7 +67,7 @@ travail="${WISAL_RUNNER_TRAVAIL:-}"
 travail="$(cd "$travail" && pwd -P)"
 ws="${GITHUB_WORKSPACE:-}"
 if [[ -n "$ws" ]]; then
-  ws_reel="$(cd "$ws" 2>/dev/null && pwd -P || true)"
+  ws_reel="$(cd "$ws" 2>/dev/null && pwd -P)"
   case "$ws_reel" in
     "$travail"/?*) find "$ws_reel" -mindepth 1 -maxdepth 1 -exec rm -rf {} + ;;
     *) echo "nettoyage : espace de travail hors de $travail, ignoré" >&2 ;;
