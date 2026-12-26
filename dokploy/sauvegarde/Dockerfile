@@ -7,7 +7,8 @@ FROM postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5
 ARG RESTIC_VERSION=0.18.1
 ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
 ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
-ARG TARGETARCH=amd64
+# Sans valeur par défaut : elle l'emporterait sur l'architecture donnée par BuildKit (restic amd64 posé dans une image arm64)
+ARG TARGETARCH
 RUN apk add --no-cache bash age curl tini coreutils ca-certificates \
  && case "$TARGETARCH" in amd64) EMPREINTE="$RESTIC_SHA256_AMD64" ;; arm64) EMPREINTE="$RESTIC_SHA256_ARM64" ;; *) echo "architecture non prise en charge : $TARGETARCH" >&2; exit 1 ;; esac \
  && curl -fsSL -o /tmp/restic.bz2 "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${TARGETARCH}.bz2" \
