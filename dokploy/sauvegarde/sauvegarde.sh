@@ -133,7 +133,7 @@ echec() {
 }
 trap 'echec $LINENO' ERR
 
-entier() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le "$3" ] || { log "$1 invalide : « $2 » (entier de 0 à $3)"; alerte "réglage invalide"; exit 1; }; }
+entier() { if ! { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -le "$3" ]; }; then log "$1 invalide : « $2 » (entier de 0 à $3)"; alerte "réglage invalide"; exit 1; fi; }
 
 # --- Disques, d'abord : même si la sauvegarde est refusée ou échoue ensuite, et sans jamais l'empêcher
 EXTERNE_ETAT=$(etat_externe) || EXTERNE_ETAT=non
@@ -243,7 +243,7 @@ for depot in "${DEPOTS[@]}"; do
       | awk '$1 ~ /^-/ {print $NF}' | shuf -n "$ECHANTILLON" > "$ECH/liste" || true
     COMPARES=0
     while IFS= read -r f; do
-      [ -n "$f" ] && [ -f "$f" ] || continue
+      if [ -z "$f" ] || [ ! -f "$f" ]; then continue; fi
       restic -r "$depot" dump --host "$HOTE" --tag "$ETIQUETTE" latest "$f" > "$ECH/fichier"
       if cmp -s "$ECH/fichier" "$f"; then COMPARES=$((COMPARES + 1));
       elif [ "$(stat -c %Y "$f")" -lt "$DEBUT" ]; then
@@ -260,7 +260,9 @@ nettoyer
 
 # --- Ancien format (archives .age complètes d'avant le 20/12/2026) : expirent selon l'ancienne règle puis disparaissent
 find "$RACINE" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_RETENTION_DAYS:-14}" -exec rm -rf {} + 2>/dev/null || true
-[ "$EXTERNE_ETAT" != bloque ] && [ -d "$EXTERNE/wisal" ] && find "$EXTERNE/wisal" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_REMOTE_RETENTION_DAYS:-60}" -exec rm -rf {} + 2>/dev/null || true
+if [ "$EXTERNE_ETAT" != bloque ] && [ -d "$EXTERNE/wisal" ]; then
+  find "$EXTERNE/wisal" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"${BACKUP_REMOTE_RETENTION_DAYS:-60}" -exec rm -rf {} + 2>/dev/null || true
+fi
 
 # Journal : les 5 000 dernières lignes
 tail -n 5000 "$JOURNAL" > "$JOURNAL.tmp" && mv "$JOURNAL.tmp" "$JOURNAL"

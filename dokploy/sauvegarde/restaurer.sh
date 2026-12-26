@@ -144,7 +144,7 @@ unset BACKUP_RESTIC_PASSWORD
 case "$CHOIX_DEPOT" in
   externe) DEPOT="$EXTERNE/wisal-restic" ;;
   s3)
-    [ -n "${BACKUP_S3_ENDPOINT:-}" ] && [ -n "${BACKUP_S3_BUCKET:-}" ] || refus "variables BACKUP_S3_* absentes"
+    if [ -z "${BACKUP_S3_ENDPOINT:-}" ] || [ -z "${BACKUP_S3_BUCKET:-}" ]; then refus "variables BACKUP_S3_* absentes"; fi
     export AWS_ACCESS_KEY_ID="${BACKUP_S3_ACCESS_KEY:-}" AWS_SECRET_ACCESS_KEY="${BACKUP_S3_SECRET_KEY:-}" AWS_DEFAULT_REGION="${BACKUP_S3_REGION:-}"
     DEPOT="s3:${BACKUP_S3_ENDPOINT%/}/$BACKUP_S3_BUCKET/$PREFIXE-restic" ;;
   *) echo "--depot : externe ou s3" >&2; exit 2 ;;
