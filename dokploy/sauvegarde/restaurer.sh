@@ -158,10 +158,16 @@ if [ "$ACTION" = liste ]; then r snapshots "${FILTRE[@]}" --tag incomplete --com
 # « latest » est remplacé tout de suite par un identifiant : la même photographie sert du début à la fin
 if [ "$PHOTO" = latest ]; then photos=$(r snapshots "${FILTRE[@]}" --json); else photos=$(r snapshots --json "$PHOTO"); fi
 # Une photographie par ligne, la plus récente en dernier (chaque objet commence par sa date)
-photos=$(printf '%s' "$photos" | sed -e 's/^\[//' -e 's/},{"time"/}\n{"time"/g' | sort | tail -n 1)
-ID=$(printf '%s' "$photos" | sed -n 's/.*"short_id":"\([0-9a-f]*\)".*/\1/p')
-DATE=$(printf '%s' "$photos" | sed -n 's/.*"time":"\([0-9T:-]*\).*/\1/p')
+derniere() { sed -e 's/^\[//' -e 's/},{"time"/}\n{"time"/g' | sort | tail -n 1; }
+identifiant() { sed -n 's/.*"short_id":"\([0-9a-f]*\)".*/\1/p'; }
+horodatage() { sed -n 's/.*"time":"\([0-9T:-]*\).*/\1/p'; }
+photos=$(derniere <<<"$photos"); ID=$(identifiant <<<"$photos"); DATE=$(horodatage <<<"$photos")
 [ -n "$ID" ] || refus "photographie « $PHOTO » introuvable dans $DEPOT"
+if [ "$PHOTO" = latest ]; then
+  autre=$(r snapshots --host wisal --tag incomplete --json); autre=$(derniere <<<"$autre")
+  # Un seul fichier illisible, et « latest » recule d'une nuit à chaque échec : le dire, les bases plus récentes sont entières
+  [[ ! "$(horodatage <<<"$autre")" > "$DATE" ]] || log "ATTENTION : photographie incomplète plus récente, $(identifiant <<<"$autre") ($(horodatage <<<"$autre")). Ses bases sont entières ; pour elles : --photographie $(identifiant <<<"$autre")"
+fi
 verrouiller
 
 # ------------------------------------------------------------------ Fichiers
@@ -178,7 +184,7 @@ if [ "$ACTION" = fichiers ]; then
   retrait=(--delete)
   if grep -q '"tags":\[[^]]*"incomplete"' <<<"$photos"; then
     retrait=()  # un fichier absent de la photographie a pu être seulement illisible : ne rien effacer
-    confirmer RESTAURER "Photographie INCOMPLÈTE $ID ($DATE) : des fichiers n'avaient pas pu être lus. Ses $contenu fichiers vont être rétablis ; aucun fichier ajouté depuis n'est retiré, et la liste des manquants est dans le journal de cette nuit-là."
+    confirmer RESTAURER "Photographie INCOMPLÈTE $ID ($DATE) : des fichiers n'avaient pas pu être lus, ou la sauvegarde s'est arrêtée avant la fin. Ses $contenu fichiers vont être rétablis ; aucun fichier ajouté depuis n'est retiré, et la liste des manquants est dans le journal de cette nuit-là."
   else confirmer RESTAURER "Les photos et documents vont revenir à l'état du $DATE (photographie $ID, $contenu fichiers).
 Effacés définitivement : tout ce qui a été ajouté depuis, les vignettes (à recréer ensuite) et le dossier quarantaine/ ($quarantaine fichier(s)).
 AUCUNE copie des fichiers actuels n'est gardée : seul un instantané netcup permet de revenir en arrière. Ne continuer que s'il vient d'être fait."; fi

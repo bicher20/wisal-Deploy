@@ -128,8 +128,11 @@ r check >/dev/null 2>&1 && ok "dépôt cohérent après prune"
 
 echo "6. Vérification hebdomadaire"
 grep -q "vérification d'intégrité" "$T/sortie5.log" && ko "contrôle lancé un autre jour que BACKUP_CHECK_WEEKDAY" || ok "pas de contrôle complet les autres jours"
-"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_CHECK_SUBSET=100% "$SCRIPT" --verifier > "$T/sortie6.log" 2>&1 || { cat "$T/sortie6.log"; ko "vérification"; }
+echo "cv" > "$S/private/cv nom é.pdf"; ATTENDUS=$(find "$S" -type f ! -name '*-sm.webp' ! -name '*.tmp-*' ! -path "$S/quarantaine/*" | wc -l)
+"${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" BACKUP_CHECK_SUBSET=100% BACKUP_SAMPLE_FILES=1000 "$SCRIPT" --verifier > "$T/sortie6.log" 2>&1 || { cat "$T/sortie6.log"; ko "vérification"; }
 grep -q "vérification d'intégrité : OK ([1-9][0-9]* fichier(s) restauré(s) à l'identique)" "$T/sortie6.log" && ok "check + restauration test d'un échantillon" || ko "échantillon"
+grep -q "vérification d'intégrité : OK ($ATTENDUS fichier" "$T/sortie6.log" && ok "tous les fichiers comparés, nom avec espace compris" || ko "fichier ignoré par le contrôle ($ATTENDUS attendus)"
+rm -f "$S/private/cv nom é.pdf"
 [ -s "$T/sauvegardes/.derniere-verification" ] && ok "témoin de vérification écrit"
 # Corruption d'un fichier de données du dépôt : la vérification doit échouer
 PACK=$(find "$DEPOT/data" -type f -size +100k | head -1)
@@ -234,6 +237,23 @@ else
   INC=$(r snapshots --json --tag incomplete | grep -o '"short_id":"[0-9a-f]*"' | cut -d'"' -f4)
   echo RESTAURER | "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" RESTAURATION_CIBLE="$T/cible-inc" "$RESTAURER" fichiers --photographie "$INC" > "$T/sortie9f.log" 2>&1 || { cat "$T/sortie9f.log"; ko "restauration d'une photographie incomplète"; }
   grep -q 'INCOMPLÈTE' "$T/sortie9f.log" && [ -s "$T/cible-inc$S/private/finance/illisible.pdf" ] && [ -s "$T/cible-inc$S/private/finance/bilan.pdf" ] && ok "la restaurer le dit et n'efface pas le fichier manquant" || { cat "$T/sortie9f.log"; ko "fichier manquant effacé"; }
+  # Le plus récent des deux, sans le dire, ferait perdre une nuit de saisies à qui restaure les bases avec « latest »
+  "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" "$RESTAURER" essai > "$T/sortie9h.log" 2>&1 || { cat "$T/sortie9h.log"; ko "essai avec « latest »"; }
+  grep -q "ATTENTION : photographie incomplète plus récente, $INC " "$T/sortie9h.log" && ok "« latest » signale la photographie incomplète plus récente" || { cat "$T/sortie9h.log"; ko "photographie plus récente passée sous silence"; }
+  # Coupure du dépôt juste après la photographie : le changement d'étiquette échoue
+  mkdir -p "$T/coupe"
+  # shellcheck disable=SC2016  # développé dans le faux restic
+  printf '#!/bin/bash\nfor a; do [ "$a" != tag ] || exit 1; done\nexec "%s" "$@"\n' "$(command -v restic)" > "$T/coupe/restic"; chmod +x "$T/coupe/restic"
+  for i in $(seq 30); do echo x > "$S/private/finance/ill-$i.pdf"; done; chmod 000 "$S"/private/finance/ill-*; R=0
+  "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" PATH="$T/coupe:$PATH" "$SCRIPT" > "$T/sortie9i.log" 2>&1 || R=$?
+  [ $R -eq 1 ] && [ "$(r snapshots --json --tag nocturne | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1)" = "$AVANT_ID" ] && ok "dépôt coupé après la photographie : elle ne passe pas pour une bonne" || { cat "$T/sortie9i.log"; ko "photographie incomplète étiquetée « nocturne » (code $R)"; }
+  [ "$(grep -o 'ill-[0-9]*\.pdf' "$T/sortie9i.log" | sort -u | wc -l)" -eq 30 ] && ok "les 30 fichiers illisibles sont tous nommés" || ko "liste des fichiers illisibles tronquée"
+  rm -f "$S"/private/finance/ill-*
+  # Restauration en partie : un dossier de la cible refuse l'écriture
+  rm -f "$T/cible-inc$S/private/finance/bilan.pdf"; chmod 500 "$T/cible-inc$S/private/finance"; R=0
+  echo RESTAURER | "${COMMUN[@]}" BACKUP_RESTIC_PASSWORD="$MDP" RESTAURATION_CIBLE="$T/cible-inc" "$RESTAURER" fichiers --photographie "$INC" > "$T/sortie9j.log" 2>&1 || R=$?
+  chmod 700 "$T/cible-inc$S/private/finance"
+  [ $R -eq 1 ] && grep -q 'EN PARTIE' "$T/sortie9j.log" && ok "fichiers rétablis en partie : échec annoncé, relance conseillée" || { cat "$T/sortie9j.log"; ko "restauration partielle non annoncée (code $R)"; }
   chmod 640 "$S/private/finance/illisible.pdf"; rm -f "$S/private/finance/illisible.pdf"
 fi
 cat > "$T/faux-s3.py" <<'PY'

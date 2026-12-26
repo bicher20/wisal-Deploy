@@ -874,7 +874,7 @@ Il faut sur le disque de PostgreSQL une place libre un peu supérieure à la tai
    echo "$P"; docker exec "$(c sauvegarde)" wisal-restauration liste      # une ligne pour P, puis les photographies
    ```
    Choisir l'identifiant d'une photographie **antérieure à l'incident**. Pas `latest` les yeux fermés : la sauvegarde de la nuit suivante contient déjà les données abîmées.
-   Une photographie étiquetée `incomplete` vient d'une nuit où des fichiers n'ont pas pu être lus (alerte « échec ») : ses bases sont complètes, ses fichiers non. `latest` ne la choisit jamais ; avec elle, l'étape 5 rétablit les fichiers présents mais ne retire rien.
+   Une photographie étiquetée `incomplete` vient d'une nuit où des fichiers n'ont pas pu être lus (alerte « échec ») : ses bases sont complètes, ses fichiers non. `latest` ne la choisit jamais, et signale celle qui est plus récente ; avec elle, l'étape 5 rétablit les fichiers présents mais ne retire rien.
 3. **Arrêter ce qui écrit**, dans cet ordre ; PostgreSQL, Redis et `sauvegarde` restent allumés. Le site affiche des erreurs à partir d'ici.
    ```bash
    docker stop -t 40 $(c worker); docker stop $(c api) $(c umami) $(c openfga)
@@ -907,7 +907,7 @@ Il faut sur le disque de PostgreSQL une place libre un peu supérieure à la tai
 
 **Copie S3** au lieu du Storage Space : ajouter `--depot s3` à `liste` et `bases` ; pour les fichiers, ajouter aussi à `docker run` les variables `-e BACKUP_S3_ENDPOINT -e BACKUP_S3_BUCKET -e BACKUP_S3_PREFIX -e BACKUP_S3_ACCESS_KEY -e BACKUP_S3_SECRET_KEY` (exportées avant dans la session).
 
-**Un seul fichier perdu** : dans le conteneur `sauvegarde`, `export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"; restic -r /externe/wisal-restic --no-lock restore latest --target /sauvegardes/extrait --include /donnees/storage/private/…`, le recopier avec `docker cp`, puis supprimer `/sauvegardes/extrait`.
+**Un seul fichier perdu** : dans le conteneur `sauvegarde`, `export RESTIC_PASSWORD="$BACKUP_RESTIC_PASSWORD"; restic -r /externe/wisal-restic --no-lock restore latest --host wisal --tag nocturne --target /sauvegardes/extrait --include /donnees/storage/private/…`, le recopier avec `docker cp`, puis supprimer `/sauvegardes/extrait`.
 
 **Test mensuel, sans toucher à la production** : `docker exec "$(c sauvegarde)" wisal-restauration essai` restaure les trois bases dans des bases temporaires, compare le nombre de lignes de chaque table avec la production, affiche la durée, puis efface tout. Aucun service à arrêter ; la place libre est contrôlée avant. Noter la date et la durée.
 

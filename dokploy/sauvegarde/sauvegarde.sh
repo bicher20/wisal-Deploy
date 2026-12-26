@@ -50,7 +50,7 @@ URL_ALERTE="${SAUVEGARDE_URL_ALERTE:-https://api.resend.com/emails}"
 JOURNAL="$RACINE/journal.log"
 HOTE=wisal
 ETIQUETTE=nocturne
-INCOMPLETE=incomplete  # photographie à laquelle il manque des fichiers illisibles : jamais prise pour une bonne
+INCOMPLETE=incomplete  # étiquette de départ : gardée s'il manque des fichiers illisibles, jamais prise pour une bonne
 FORCER_CONTROLE=0
 [ "${1:-}" = "--verifier" ] && FORCER_CONTROLE=1
 
@@ -216,24 +216,28 @@ EXCLUSIONS=(--exclude '*-sm.webp' --exclude '*.tmp-*' --exclude "$STOCKAGE/quara
 CONTROLE=0
 { [ "$FORCER_CONTROLE" -eq 1 ] || [ "$(date -u +%u)" = "$JOUR_CONTROLE" ]; } && CONTROLE=1
 sauver() {
-  local depot="$1" DEBUT code photo base f ECH COMPARES
+  local depot="$1" DEBUT code photo base f ECH COMPARES ERREURS
   ouvrir_depot "$depot"
   log "sauvegarde incrémentale vers $depot"
   DEBUT=$(date -u +%s)
   code=0
-  restic -r "$depot" backup --host "$HOTE" --tag "$ETIQUETTE" --no-scan "${EXCLUSIONS[@]}" "$TRAVAIL" "$STOCKAGE" > "$RACINE/.restic.log" 2>&1 || code=$?
+  # Naît « incomplete », devient « nocturne » une fois entière : un arrêt ou une coupure entre les deux ne laisse jamais une
+  # photographie incomplète en tête, qui ferait effacer les fichiers manquants par « wisal-restauration fichiers »
+  restic -r "$depot" backup --host "$HOTE" --tag "$INCOMPLETE" --no-scan "${EXCLUSIONS[@]}" "$TRAVAIL" "$STOCKAGE" > "$RACINE/.restic.log" 2>&1 || code=$?
   if [ "$code" -ne 0 ]; then
-    tail -n 20 "$RACINE/.restic.log" | tee -a "$JOURNAL"
-    # Code 3 : des fichiers n'ont pas pu être lus, mais restic garde la photographie. Elle change d'étiquette : prise pour la
-    # plus récente, elle ferait effacer ces fichiers par « wisal-restauration fichiers ». Ses bases restent utilisables.
+    # Code 3 : des fichiers n'ont pas pu être lus, mais restic garde la photographie, dont les bases restent utilisables
     if [ "$code" -eq 3 ]; then
-      photo=$(sed -n 's/^snapshot \([0-9a-f]*\) saved.*/\1/p' "$RACINE/.restic.log")
-      restic -r "$depot" tag --set "$INCOMPLETE" "$photo" > /dev/null
-      log "fichiers illisibles (liste ci-dessus) : photographie étiquetée « $INCOMPLETE », bases comprises"
-    fi
+      ERREURS=$(grep -c '^error: ' "$RACINE/.restic.log" || true)
+      grep '^error: ' "$RACINE/.restic.log" | sed -n '1,500p' | tee -a "$JOURNAL"
+      log "$ERREURS fichier(s) ou dossier(s) illisible(s) (ci-dessus, 500 au plus) : photographie étiquetée « $INCOMPLETE », bases comprises"
+    else tail -n 20 "$RACINE/.restic.log" | tee -a "$JOURNAL"; fi
     false
   fi
-  grep -E '^(Files:|Dirs:|Added to the repository:|processed|snapshot [0-9a-f]+ saved)' "$RACINE/.restic.log" | sed 's/^/    /' | tee -a "$JOURNAL"
+  photo=$(sed -n 's/^snapshot \([0-9a-f]*\) saved.*/\1/p' "$RACINE/.restic.log")
+  [ -n "$photo" ]
+  restic -r "$depot" tag --set "$ETIQUETTE" "$photo" > /dev/null
+  # L'identifiant change avec l'étiquette : celui de restic n'est pas recopié au journal
+  grep -E '^(Files:|Dirs:|Added to the repository:|processed)' "$RACINE/.restic.log" | sed 's/^/    /' | tee -a "$JOURNAL"
   # Relecture quotidienne : la base sauvegardée est déchiffrée depuis le dépôt et relue EN ENTIER (pg_restore vers
   # /dev/null : structure et données), ce qui vérifie aussi les morceaux du dépôt qui la composent
   for base in $BASES; do
@@ -256,7 +260,7 @@ sauver() {
     # (un fichier modifié ou supprimé depuis la sauvegarde est ignoré, il n'est pas comparable)
     ECH="$RACINE/.echantillon"; rm -rf "$ECH"; mkdir -p "$ECH"
     restic -r "$depot" ls --host "$HOTE" --tag "$ETIQUETTE" --long --recursive latest "$STOCKAGE" 2>/dev/null \
-      | awk '$1 ~ /^-/ {print $NF}' | shuf -n "$ECHANTILLON" > "$ECH/liste" || true
+      | sed -n 's|^-[^/]*\(/.*\)$|\1|p' | shuf -n "$ECHANTILLON" > "$ECH/liste" || true
     COMPARES=0
     while IFS= read -r f; do
       if [ -z "$f" ] || [ ! -f "$f" ]; then continue; fi

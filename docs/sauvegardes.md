@@ -19,7 +19,8 @@ mise à jour de restic) : **`docs/09-deploiement.md` section 13**. Ce fichier co
    déduplique et compresse en zstd) + volume storage sans `*-sm.webp`, `*.tmp-*`, `quarantaine/`.
 5. **Rotation GFS** 7 quotidiennes / 4 hebdomadaires / 6 mensuelles (`BACKUP_KEEP_*`), `forget --prune` chaque nuit,
    regroupement par hôte fixe « wisal » + étiquette « nocturne » (indépendant du nom du conteneur, qui change à chaque
-   déploiement).
+   déploiement). Une photographie naît « incomplete » et ne devient « nocturne » qu'une fois entière : fichier illisible
+   ou coupure, elle reste à part, et « latest » ne la choisit pas (26/12/2026).
 6. **Vérifications** : chaque nuit, relecture complète des vidages depuis le dépôt (`restic dump | pg_restore -f /dev/null`) ;
    chaque dimanche (`BACKUP_CHECK_WEEKDAY`) `restic check --read-data-subset=5%` + restauration test de 20 fichiers tirés au
    hasard comparés octet par octet ; `wisal-sauvegarde --verifier` à la demande. Témoins `.derniere-reussite` (inchangé,
