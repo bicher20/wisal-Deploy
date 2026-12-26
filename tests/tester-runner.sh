@@ -111,8 +111,8 @@ for f in fichiers:
     nom = 'wisal-deploy/' + os.path.relpath(f, racine).replace(os.sep, '/') if f.startswith(racine + os.sep) else os.path.relpath(f, applis)
     for job, j in w['jobs'].items():
         # Jobs de wisal-deploy toujours sur une machine GitHub, jamais le serveur : « sauvegarde » lance un PostgreSQL et construit
-        # une image ; « kit-windows » demande Windows
-        fixe = {'sauvegarde': 'ubuntu-24.04', 'kit-windows': 'windows-2022'}.get(job) if nom.startswith('wisal-deploy/.github/') else None
+        # une image ; « essais-reels » lance Traefik et ClamAV ; « kit-windows » demande Windows
+        fixe = {'sauvegarde': 'ubuntu-24.04', 'essais-reels': 'ubuntu-24.04', 'kit-windows': 'windows-2022'}.get(job) if nom.startswith('wisal-deploy/.github/') else None
         if 'uses' in j:
             # Workflow appelé (parcours dans Chrome) : seulement celui de l'API, et toujours sur une machine GitHub, jamais le serveur
             appele = os.path.join(applis, 'wisal-backend/.github/workflows/parcours.yml')

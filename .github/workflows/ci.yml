@@ -99,6 +99,19 @@ jobs:
       - name: Mesure d'audience (dokploy/umami)
         run: bash tests/tester-umami.sh
 
+  # Ce qu'un serveur ferait avec Let's Encrypt et ClamAV, joué pour de vrai : toujours une machine GitHub (Docker, Intel/AMD comme le serveur)
+  essais-reels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        essai: [certificats, antivirus]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Certificats HTTPS et routage (Traefik, autorité d'essai de Let's Encrypt), ou antivirus (ClamAV)
+        run: bash "tests/tester-${{ matrix.essai }}.sh"
+
   # Sauvegarde et restauration réelles (PostgreSQL 16 + PostGIS, restic) : job à part pour ne pas allonger « deploiement »
   sauvegarde:
     # Toujours une machine GitHub (Docker et ports du poste) ; version fixe : elle fournit pg_dump 16
