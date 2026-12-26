@@ -459,6 +459,8 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `GOOGLE_PLACES_API_KEY` | autocomplétion d'adresses (côté serveur) | clé « Wisal - serveur (Places, Geocoding) » ; **ajouter la restriction IP = IP_DU_SERVEUR** | `AIza…FACTICE` |
 | `GOOGLE_GEOCODING_ENABLED` | géocodage Google côté serveur | `true` si l'API Geocoding est activée sur la clé serveur | `false` |
 | `TILES_PUBLIC_URL` | carte de secours hébergée | `https://tiles.wisal.ma/current.pmtiles` une fois la carte construite (section 15), sinon vide | vide |
+| `CMI_ENABLED` | interrupteur du paiement par carte | `true` seulement quand la documentation et les essais du CMI ont prouvé l'origine de ses rappels. Le couper refuse aussi les rappels des paiements en cours | `false` |
+| `CMI_TEST_AUTORISE` | mode test avec un vrai serveur | `true` en recette, jamais en production | `false` |
 | `CMI_CLIENT_ID`, `CMI_STORE_KEY` | paiement par carte | contrat CMI du client (espace marchand) ; vides = paiement par carte désactivé | vides |
 | `CMI_GATEWAY_URL` | passerelle CMI | test : `https://testpayment.cmi.co.ma/fim/est3Dgate` ; production : URL fournie par le CMI (allmedicaldental.ma utilise `https://attijari-payment.cmi.co.ma/fim/est3Dgate`, banque Attijariwafa) | (test) |
 | `CMI_TEST_MODE` | mode test | `true` jusqu'à la validation par le CMI | `true` |
@@ -535,11 +537,11 @@ URLs à déclarer si la banque les demande : `https://api.wisal.ma/api/payments/
 ### 8.6 Passer le paiement CMI du mode test à la production (après la recette J0 n° 12)
 
 À faire seulement quand la banque a validé le magasin wisal.ma en production (e-mail du CMI avec les identifiants de production).
-1. Compose wisal → *Environment* : remplacer `CMI_CLIENT_ID` et `CMI_STORE_KEY` par les valeurs **de production** (jamais celles d'allmedicaldental.ma), `CMI_GATEWAY_URL` par l'adresse de production fournie par le CMI, et passer `CMI_TEST_MODE=false`.
+1. Compose wisal → *Environment* : remplacer `CMI_CLIENT_ID` et `CMI_STORE_KEY` par les valeurs **de production** (jamais celles d'allmedicaldental.ma), `CMI_GATEWAY_URL` par l'adresse de production fournie par le CMI, passer `CMI_TEST_MODE=false`, puis ouvrir le paiement avec `CMI_ENABLED=true`.
 2. **Deploy** du Compose wisal (10 à 30 s de coupure de l'API).
 3. Paiement réel de faible montant (le pack de crédits le moins cher, avec votre propre carte) : retour « paiement accepté », crédits ajoutés, paiement « payé » dans Admin → Paiements.
 4. Rembourser ce paiement depuis l'espace marchand du CMI, puis le noter dans Admin → Paiements (remboursement, avec note).
-5. En cas d'échec (« empreinte invalide », retour « fail ») : remettre les valeurs de test et `CMI_TEST_MODE=true`, Deploy, puis contacter le CMI avec la référence du paiement (Admin → Paiements).
+5. En cas d'échec (« empreinte invalide », retour « fail ») : couper le paiement (`CMI_ENABLED=false`), Deploy, puis contacter le CMI avec la référence du paiement (Admin → Paiements).
 
 ## 9. Premier déploiement (dans cet ordre)
 

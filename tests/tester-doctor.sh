@@ -173,7 +173,7 @@ fixtures() {  # fixtures DOSSIER production|recette
     echo "UMAMI_URL=http://umami:3000"; echo "UMAMI_USERNAME=admin"; echo "UMAMI_PASSWORD=${SECRETS[12]}"; echo "UMAMI_DATABASE_URL=postgres://umami:${SECRETS[12]}x@postgres:5432/umami"; echo "GOOGLE_SEARCH_CONSOLE_CREDENTIALS=${SECRETS[13]}"
     echo "CLAMAV_HOST=clamav"; echo "EMAIL_FROM=Wisal <noreply@mail.wisal.ma>"; echo "WEB_URL=https://$site"; echo "API_PUBLIC_URL=https://$api"; echo "MEDIA_PUBLIC_URL=https://$media"
     echo "GOOGLE_PLACES_API_KEY=${SECRETS[8]}"; echo "GOOGLE_MAPS_BROWSER_KEY=AIzaNavigateur"
-    echo "CMI_CLIENT_ID=600000001"; echo "CMI_STORE_KEY=${SECRETS[9]}"; echo "CMI_TEST_MODE=true"; echo "CMI_GATEWAY_URL=https://testpayment.cmi.co.ma/fim/est3Dgate"; echo "CMI_CALLBACK_RESPONSE=POSTAUTH"
+    echo "CMI_ENABLED=false"; echo "CMI_CLIENT_ID=600000001"; echo "CMI_STORE_KEY=${SECRETS[9]}"; echo "CMI_TEST_MODE=true"; echo "CMI_GATEWAY_URL=https://testpayment.cmi.co.ma/fim/est3Dgate"; echo "CMI_CALLBACK_RESPONSE=POSTAUTH"
     if [[ $inst == recette ]]; then echo "EMAIL_REDIRECT_TO=recette@wisal.ma"; echo "DEMO_DATA_ALLOWED=true"; echo "GOOGLE_CLIENT_ID="
     else echo "EMAIL_REDIRECT_TO="; echo "GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com"; fi
   } >"$D/docker/env_api"
@@ -336,6 +336,8 @@ cas "Production : e-mails redirigés" "EMAIL_REDIRECT_TO est renseigné en produ
 cas "Production : données d'exemple autorisées" "DEMO_DATA_ALLOWED=true en production" -- "echo DEMO_DATA_ALLOWED=true >> docker/env_api"
 cas "CMI à moitié" "CMI à moitié configuré" -- "sed -i 's/^CMI_STORE_KEY=.*/CMI_STORE_KEY=/' docker/env_api"
 cas "CMI incohérent" "CMI incohérent" -- "sed -i 's/^CMI_TEST_MODE=.*/CMI_TEST_MODE=false/' docker/env_api"
+cas "CMI ouvert en mode test" "Paiement ouvert en production avec le mode test" -- "sed -i 's/^CMI_ENABLED=.*/CMI_ENABLED=true/' docker/env_api"
+cas "CMI : mode test autorisé en production" "CMI_TEST_AUTORISE=true en production" -- "echo CMI_TEST_AUTORISE=true >> docker/env_api"
 cas "CMI réponse invalide" "CMI_CALLBACK_RESPONSE invalide" -- "sed -i 's/^CMI_CALLBACK_RESPONSE=.*/CMI_CALLBACK_RESPONSE=OK/' docker/env_api"
 cas "Google : IP non autorisée" "Clé serveur Google refusée pour l'IP" -- "echo 'statut=403 PERMISSION_DENIED API_KEY_IP_ADDRESS_BLOCKED' > docker/exec_google_places"
 cas "Google : API non activée" "API Places (New) non autorisée" -- "echo 'statut=403 PERMISSION_DENIED API_KEY_SERVICE_BLOCKED' > docker/exec_google_places"

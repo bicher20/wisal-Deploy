@@ -92,6 +92,9 @@ x-backend-env: &backend-env
   CLAMAV_PORT: "3310"
   STORAGE_DRIVER: local
   STORAGE_LOCAL_ROOT: /app/storage
+  # Interrupteur du paiement par carte : coupé par défaut, même avec les identifiants. CMI_TEST_AUTORISE : recette seulement.
+  CMI_ENABLED: ${CMI_ENABLED:-false}
+  CMI_TEST_AUTORISE: ${CMI_TEST_AUTORISE:-false}
   CMI_CLIENT_ID: ${CMI_CLIENT_ID:-}
   CMI_STORE_KEY: ${CMI_STORE_KEY:-}
   CMI_GATEWAY_URL: ${CMI_GATEWAY_URL:-https://testpayment.cmi.co.ma/fim/est3Dgate}
