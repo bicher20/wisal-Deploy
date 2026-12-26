@@ -22,7 +22,7 @@ T="$(mktemp -d)"
 bases_de_test() { psql -At -d postgres -c "select datname from pg_database where datname ~ '^dokt_'"; }
 nettoyer() {
   if [ -n "${IMG:-}" ]; then
-    docker rm -f "wisal-sauv-test-$$-verrou" >/dev/null 2>&1 || true
+    docker rm -f -v "wisal-sauv-test-$$-verrou" >/dev/null 2>&1 || true
     for v in fichiers sauvegardes externe; do docker volume rm -f "wisal-sauv-test-$$-$v" >/dev/null 2>&1 || true; done
     docker image rm -f "$IMG" >/dev/null 2>&1 || true
   fi
@@ -448,7 +448,7 @@ if [[ "$PGHOST" != /* ]] && command -v docker >/dev/null 2>&1 && docker info >/d
   # Verrou tenu par une autre opération, dans un autre conteneur
   docker run -d --rm --name "$V-verrou" -v "$V-sauvegardes:/sauvegardes" --entrypoint bash "$IMG" -c 'exec 9>>/sauvegardes/.verrou-sauvegarde; flock 9; sleep 120' >/dev/null; sleep 2
   guide -v "$V-sauvegardes:/sauvegardes" > "$T/sortie12e.log" 2>&1 && ko "verrou commun ignoré" || { grep -q 'déjà en cours' "$T/sortie12e.log" && ok "sauvegarde en cours dans un autre conteneur : restauration des fichiers refusée" || { cat "$T/sortie12e.log"; ko "verrou commun"; }; }
-  docker rm -f "$V-verrou" >/dev/null
+  docker rm -f -v "$V-verrou" >/dev/null
   # Serveur neuf : verrou et journal pas encore créés, la commande tourne en root
   docker run --rm --user 0:0 -v "$V-sauvegardes:/sauvegardes" --entrypoint sh "$IMG" -c 'rm -f /sauvegardes/.verrou-sauvegarde /sauvegardes/journal.log'
   guide -v "$V-sauvegardes:/sauvegardes" > "$T/sortie12c.log" 2>&1 || { cat "$T/sortie12c.log"; ko "restauration des fichiers par la commande du guide"; }
