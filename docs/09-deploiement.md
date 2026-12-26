@@ -661,7 +661,7 @@ Le script est essayé avec un faux Docker (`tests/tester-versions.sh`), pas enco
 
 ### 11.2 Première version à mettre en ligne (version candidate)
 
-`versions.env` et `versions-recette.env` déclarent encore les commits du 20 et du 21/12, dont la CI est en échec : `publier` les refuse. **La publication et la mise en ligne attendent l'accord écrit de Marouane** ; rien de ce qui suit n'a été exécuté.
+`versions-recette.env` déclare les commits testés et fusionnés le 26/12 (étapes 1 et 2 ci-dessous) ; rien n'est encore installé sur un serveur. `versions.env` déclare toujours les anciens commits, dont la CI est en échec : `publier` les refuse, et il ne se remplit qu'à l'étape 4, depuis la recette validée. **La mise en ligne attend l'accord écrit de Marouane.**
 
 1. Toutes les corrections prévues sont fusionnées, `main` est vert dans les trois dépôts (§ 11.4, préalables).
 2. **Versions de la recette** : `bash scripts/versions.sh proposer --recette`, `pr --recette`, fusion, `git pull`, `publier --recette --simulation`, puis **accord de Marouane** et `publier --recette`.
