@@ -450,6 +450,7 @@ Règles : chaque **secret** se génère sur votre ordinateur, **un différent pa
 | `EMAIL_FROM` | expéditeur | fixe | `Wisal <noreply@mail.wisal.ma>` |
 | `RESEND_WEBHOOK_SECRET` | signature des retours Resend (délivré, rejeté, plainte → journal des e-mails et liste de suppression) ; vide = webhook refusé | Resend → *Webhooks* → *Add endpoint* : URL `https://api.wisal.ma/api/webhooks/resend`, événements `email.*` (au moins sent, delivered, delivery_delayed, bounced, complained, failed) → copier le *Signing secret* (`whsec_…`) et le saisir **dans Dokploy uniquement, jamais dans le dépôt** | `whsec_FACTICE…` |
 | `EMAIL_ASSETS_URL` | adresse publique du logo des e-mails ; vide = `https://api.wisal.ma/email-assets` (servi par l'API). Si elle ne répond pas, le logo part en pièce jointe en ligne | fixe ; laisser vide sauf CDN dédié | vide |
+| `EMAIL_RATE_PER_SECOND` | e-mails par seconde remis à Resend, de 1 à 10 ; vide = 5. Au-delà de 5, les pointes peuvent dépasser la limite de Resend (10) : l'envoi est alors repris quelques secondes plus tard, sans perte | fixe ; laisser vide |
 | `GOOGLE_CLIENT_ID` | bouton « Continuer avec Google » (public, pas un secret) | Google Cloud → Identifiants → client OAuth « Web » | `000000-factice.apps.googleusercontent.com` |
 | `GOOGLE_MAPS_BROWSER_KEY` | carte Google dans le navigateur | Google Cloud → clé « Wisal - navigateur (Maps JS) » ; vide = carte Wisal | `AIza…FACTICE` |
 | `GOOGLE_MAPS_MAP_ID` | style de carte Google (facultatif) | Google Cloud → Map Management | vide |

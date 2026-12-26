@@ -75,6 +75,8 @@ x-backend-env: &backend-env
   TRUST_PROXY_HOPS: "1"
   RESEND_API_KEY: ${RESEND_API_KEY:?RESEND_API_KEY manquant}
   EMAIL_FROM: ${EMAIL_FROM:-Wisal <noreply@mail.wisal.ma>}
+  # E-mails par seconde remis à Resend (1 à 10) ; vide = 5, sous la limite de 10 de Resend même en pointe
+  EMAIL_RATE_PER_SECOND: ${EMAIL_RATE_PER_SECOND:-}
   # Signature du webhook Resend (statuts délivré/rejeté, liste de suppression) ; vide = webhook refusé (503)
   RESEND_WEBHOOK_SECRET: ${RESEND_WEBHOOK_SECRET:-}
   # Logo des e-mails : vide = https://api.<domaine>/email-assets (servi par l'API ; repli en pièce jointe si injoignable)
@@ -279,6 +281,8 @@ services:
       # 256 Mo : vidéos de la médiathèque (80 Mo reçus au plus + MP4 compressé par ffmpeg), mémoire prise seulement pendant l'envoi
       - /tmp:size=256m
     environment: *backend-env
+    # L'API finit ses requêtes en 15 s au plus après SIGTERM ; Docker (10 s par défaut) couperait un envoi de fichier en cours
+    stop_grace_period: 20s
     volumes:
       - storage:/app/storage
     networks:

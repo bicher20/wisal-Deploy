@@ -28,9 +28,8 @@ wisal-front, wisal-admin) se construit depuis son propre dépôt et son propre D
 
 ## Méthode de travail
 - **Un seul push par mission** et une seule PR, quand tout est vert en local (minutes GitHub Actions limitées à 2 000/mois).
-- **CI locale obligatoire avant fusion** tant qu'Actions est bloqué : `/home/claude/tools-ci/ci-local.sh wisal-deploy <branche> --publier`
-  (rejoue `.github/workflows/ci.yml` : verifier-config, verifier-env-api + contrôle négatif, shellcheck, tester-doctor,
-  tester-secrets, tester-runner, tester-versions). Fusion sans CI GitHub notée dans `CI-A-REJOUER.md` de l'orchestrateur.
+- **Contrôles avant fusion** : ceux de `.github/workflows/ci.yml` (verifier-config, verifier-env-api et son contrôle négatif, shellcheck, scripts
+  `tests/tester-*.sh`), verts sur GitHub Actions. Les scripts se rejouent en local ; ils doivent passer sous Linux, pas seulement sous macOS.
 - Toute décision d'exploitation : datée dans le guide (`docs/09-deploiement.md`) et, si elle engage le projet, dans
   `wisal-backend/docs/00-decisions.md`.
 - Ce qui ne peut être testé qu'au serveur réel : l'ajouter au § 16 du guide (« Points à vérifier sur le serveur réel »).
