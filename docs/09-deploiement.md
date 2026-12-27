@@ -507,6 +507,7 @@ Imposées par le compose (ne pas saisir) : `NODE_ENV=production`, `DATABASE_URL`
 | `NEXT_PUBLIC_SITE_URL` | `https://wisal.ma` |
 | `NEXT_PUBLIC_MEDIA_URL` | `https://media.wisal.ma` |
 | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | même valeur que `GOOGLE_CLIENT_ID` |
+| `NEXT_PUBLIC_TILES_URL` | `https://tiles.wisal.ma` une fois la carte construite (section 15), sinon ne pas la mettre. Même serveur que `TILES_PUBLIC_URL` du Compose : sans elle, le navigateur refuse la carte |
 
 **Environment** (lues au démarrage, jamais envoyées au navigateur) :
 

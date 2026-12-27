@@ -264,6 +264,7 @@ services:
         NEXT_PUBLIC_SITE_URL: https://${WISAL_DOMAIN:?WISAL_DOMAIN manquant}
         NEXT_PUBLIC_MEDIA_URL: https://media.${WISAL_DOMAIN:?WISAL_DOMAIN manquant}
         NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_TILES_URL: ${NEXT_PUBLIC_TILES_URL:-}
     restart: unless-stopped
     environment:
       API_INTERNAL_URL: http://api:4000
