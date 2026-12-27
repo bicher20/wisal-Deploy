@@ -555,6 +555,8 @@ if rec:
     verifier(er.get("DEMO_DATA_ALLOWED") == "true" and ep.get("DEMO_DATA_ALLOWED") == "false", "données d'exemple : autorisées en recette, interdites en production")
     verifier(er["DEMO_ACCOUNTS_FILE"].startswith("/tmp/"), "comptes de démonstration écrits en mémoire (/tmp, système en lecture seule)")
     verifier(er["CMI_TEST_MODE"] == "true" and "testpayment" in er["CMI_GATEWAY_URL"], "recette : CMI en mode test")
+    verifier(er["CMI_ENABLED"] == "false" and ep["CMI_ENABLED"] == "false", "paiement par carte coupé par défaut, en recette comme en production")
+    verifier(er["CMI_TEST_AUTORISE"] == "true" and ep["CMI_TEST_AUTORISE"] == "false", "CMI : mode test autorisé en recette seulement")
     verifier(not er.get("GOOGLE_CLIENT_ID"), "recette : connexion Google désactivée")
     verifier(er["SITE_REVALIDATE_URL"] == "http://wisal-front-test:3000/api/revalidate", "recette : revalidation du site de recette")
     src = [v.get("source") for v in rs["sauvegarde"]["volumes"] if v.get("target") == "/externe"]

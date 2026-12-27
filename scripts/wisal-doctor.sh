@@ -697,6 +697,12 @@ else
           else avert "CMI non configuré : paiement par carte désactivé (normal avant le contrat)" "à la réception des identifiants : docs/09 section 8.5."; fi
         elif [[ -z "$cid" || -z "$ckey" ]]; then ko "CMI à moitié configuré (CMI_CLIENT_ID et CMI_STORE_KEY vont ensemble)" "Dokploy → Environment : renseigner les deux, puis Deploy."
         else
+          # Variable absente : API d'avant l'interrupteur, le paiement s'ouvre avec les seuls identifiants
+          case "$(val "$ENV_API" CMI_ENABLED)" in
+            true) if [[ $INSTANCE == production && "$test_mode" == true ]]; then ko "Paiement ouvert en production avec le mode test du CMI" "CMI_ENABLED=false, ou les identifiants de production avec CMI_TEST_MODE=false."; else info "Paiement par carte OUVERT (CMI_ENABLED=true)."; fi ;;
+            false) info "Paiement par carte coupé (CMI_ENABLED=false) : les identifiants sont prêts, rien n'est encaissé." ;;
+          esac
+          [[ $INSTANCE == production && "$(val "$ENV_API" CMI_TEST_AUTORISE)" == true ]] && ko "CMI_TEST_AUTORISE=true en production" "réservé à la recette : false."
           if [[ "$test_mode" == true && "$gw" == *testpayment* ]]; then ok "CMI configuré en mode TEST (passerelle de test)"
             [[ $INSTANCE == production ]] && info "Production encore en mode test CMI : passage en production à faire après validation de la banque (docs/09 section 8.6)."
           elif [[ "$test_mode" == false && "$gw" != *testpayment* && "$gw" == https://* ]]; then
