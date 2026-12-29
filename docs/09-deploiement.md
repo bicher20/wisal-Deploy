@@ -197,6 +197,7 @@ scp scripts/wisal-doctor.sh scripts/preparer-api.sh scripts/epingler-umami.sh wi
    ```sh
    node dist/scripts/seed-legal.js                 # textes légaux FR + AR (v1 validée le 21/12/2026, sans bandeau) → SEED_LEGAL_OK
    node dist/scripts/create-super-admin.js --email prenom@wisal.ma --first Prénom --last Nom --phone 06XXXXXXXX
+   node dist/scripts/seed-articles.js              # articles d'Actualités, APRÈS le super admin → SEED_ARTICLES_OK (--brouillon : à relire avant publication)
    ```
    Le mot de passe du super administrateur est demandé dans le terminal ; se connecter ensuite sur https://admin.wisal.ma et **activer la double authentification**.
 4. Admin → *CRM → Partenaires* : **saisir les partenaires** (liste préparée au § 11.4, préalable 4). Sans eux, le site ne propose aucun partenaire et aucune demande ne peut être transmise.
@@ -708,7 +709,7 @@ Ne pas lancer `preparer-api.sh` : sans API en service, il répond « première i
 2. Versions de recette publiées (§ 11.2, points 1 et 2).
 3. Services, variables, DNS et routage de la recette : § 18, points 1 à 7.
 4. Compose `wisal-recette` → **Deploy**. Au premier démarrage, l'API crée la base et applique **toutes** les migrations, 0061 comprise : aucun contrôle ni option, il n'y a rien à refuser. **Vérifié** : migrations 0000 à 0060 appliquées sur un PostgreSQL vide. Attendre `api` et `worker` « healthy » (jusqu'à 5 minutes avec ClamAV).
-5. Terminal `api` : `node dist/scripts/seed-legal.js`, puis `node dist/scripts/create-super-admin.js --email … --first … --last … --phone …` ; données d'exemple : § 18, point 8.
+5. Terminal `api` : `node dist/scripts/seed-legal.js`, puis `node dist/scripts/create-super-admin.js --email … --first … --last … --phone …`, puis `node dist/scripts/seed-articles.js` ; données d'exemple : § 18, point 8.
 6. Application `wisal-admin-test` → **Deploy** ; se connecter, activer la double authentification, saisir des partenaires d'essai (*CRM → Partenaires*).
 7. Application `wisal-front-test` → **Deploy**, puis Cloudflare Access (§ 18, point 9).
 8. Contrôles : `bash ~/wisal-doctor.sh --recette` ; une demande avec accord d'un partenaire puis sa transmission, une invitation dans une structure, un paiement de test, § 10.
